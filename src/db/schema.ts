@@ -11,6 +11,8 @@ export const stores = pgTable("stores", {
   nameZh: text("name_zh").notNull(),
   nameEn: text("name_en").notNull(),
   settings: jsonb("settings").$type<StoreSettings>().notNull(),
+  // Last order number handed out; raised atomically so two orders never share a code.
+  orderSeq: integer("order_seq").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -128,6 +130,7 @@ export const payments = pgTable("payments", {
   method: text("method").$type<"online" | "cash" | "counter_qr" | "card" | "credit">().notNull(),
   provider: text("provider"),
   providerRef: text("provider_ref"),
+  payUrl: text("pay_url"), // where the customer pays; kept so they can come back to it
   amountCents: integer("amount_cents").notNull(),
   feeCents: integer("fee_cents").notNull().default(0),
   status: text("status").$type<"pending" | "succeeded" | "failed" | "expired">().notNull(),

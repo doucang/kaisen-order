@@ -4,7 +4,7 @@ import { createPgliteDb, type DB } from "@/db/client";
 import { seedIfEmpty } from "@/db/seed";
 import { batchItems, batches, orders, payments, products, staff, stores, customers } from "@/db/schema";
 import {
-  advanceOrder, cancelOrder, confirmCashOrder, expireHolds, handlePaymentEvent, paidCents, placeOrder, refundOrder,
+  advanceOrder, cancelOrder, confirmCashOrder, expireHolds, handlePaymentEvent, paidCents, placeOrder, refundOrder, retryPayment,
   type PlaceOrderInput,
 } from "@/core/orders";
 import { OrderError } from "@/core/types";
@@ -126,6 +126,64 @@ describe("online pre-order", () => {
   });
 });
 
+describe("payment retries", () => {
+  const event = (ref: string, status: "succeeded" | "failed", amountCents: number) =>
+    handlePaymentEvent(db, "mock", { eventId: "e_" + ref + status, ref, status, amountCents });
+
+  it("opens a new payment page after a failed attempt and keeps the hold", async () => {
+    const { order, payUrl } = await placeOrder(db, "kaisen", pre(), NOW);
+    expect(await retryPayment(db, "kaisen", order.token, NOW)).toBe(payUrl);
+    const [first] = await db.select().from(payments).where(eq(payments.orderId, order.id));
+    expect(await event(first.providerRef!, "failed", first.amountCents)).toBe("failed_recorded");
+    expect(await status(order.id)).toBe("pending_payment");
+    const again = await retryPayment(db, "kaisen", order.token, NOW);
+    expect(again).not.toBe(payUrl);
+    const rows = await db.select().from(payments).where(eq(payments.orderId, order.id));
+    const second = rows.find((r) => r.status === "pending")!;
+    expect(await event(second.providerRef!, "succeeded", second.amountCents)).toBe("applied");
+    expect(await status(order.id)).toBe("confirmed");
+    expect(await reserved(P.kinmedai)).toBe(2);
+    expect(await code(() => retryPayment(db, "kaisen", order.token, NOW))).toBe("bad_status");
+  });
+
+  it("refuses a retry once the hold has run out", async () => {
+    const { order } = await placeOrder(db, "kaisen", pre(), NOW);
+    expect(await code(() => retryPayment(db, "kaisen", order.token, new Date(NOW.getTime() + 16 * 60_000)))).toBe("bad_status");
+    expect(await status(order.id)).toBe("expired");
+  });
+});
+
+describe("order codes and roles", () => {
+  it("numbers orders in sequence per store", async () => {
+    const a = await placeOrder(db, "kaisen", pre(), NOW);
+    const b = await placeOrder(db, "kaisen", pre({ payMethod: "cash" }), NOW);
+    expect([a.order.code, b.order.code]).toEqual(["K0001", "K0002"]);
+    expect(a.order.token).not.toBe(b.order.token);
+  });
+
+  it("lets a driver finish deliveries but not pickups", async () => {
+    const { order } = await placeOrder(db, "kaisen", pre(), NOW);
+    await pay(order.id);
+    await advanceOrder(db, storeId, order.id, "ready", staffId);
+    expect(await code(() => advanceOrder(db, storeId, order.id, "completed", staffId, { deliveryOnly: true }))).toBe("bad_status");
+    expect(await code(() => advanceOrder(db, storeId, order.id, "out_for_delivery", staffId))).toBe("bad_status");
+    await advanceOrder(db, storeId, order.id, "completed", staffId);
+    expect(await status(order.id)).toBe("completed");
+  });
+
+  it("returns a failed delivery to the store for pickup the same day", async () => {
+    const d = { fulfil: "delivery" as const, slot: "11:00-13:00", address: "1 Jalan Sample", postcode: "55100" };
+    const { order } = await placeOrder(db, "kaisen", pre(d), NOW);
+    await pay(order.id);
+    await advanceOrder(db, storeId, order.id, "ready", staffId);
+    await advanceOrder(db, storeId, order.id, "out_for_delivery", staffId, { deliveryOnly: true });
+    await advanceOrder(db, storeId, order.id, "ready", staffId, { deliveryOnly: true });
+    expect(await status(order.id)).toBe("ready");
+    await advanceOrder(db, storeId, order.id, "completed", staffId);
+    expect(await paidCents(db, order.id)).toBe(order.totalCents);
+  });
+});
+
 describe("delivery", () => {
   it("charges by postcode zone, enforces the minimum and waives the fee over the threshold", async () => {
     const d = { fulfil: "delivery" as const, slot: "11:00-13:00", address: "1 Jalan Sample" };
@@ -188,6 +246,16 @@ describe("refunds", () => {
     expect(await code(() => refundOrder(db, storeId, order.id, 5201, "credit", "x", staffId))).toBe("refund_exceeds_paid");
     expect(await code(() => refundOrder(db, storeId, order.id, 100, "credit", " ", staffId))).toBe("reason_required");
     expect(await status(order.id)).toBe("confirmed");
+  });
+
+  it("does not ask the customer to pay a refund back", async () => {
+    const { order } = await placeOrder(db, "kaisen", pre(), NOW);
+    await pay(order.id);
+    await refundOrder(db, storeId, order.id, 5200, "original", "one portion did not arrive", staffId);
+    await advanceOrder(db, storeId, order.id, "ready", staffId);
+    await advanceOrder(db, storeId, order.id, "completed", staffId);
+    expect(await status(order.id)).toBe("completed");
+    expect(await paidCents(db, order.id)).toBe(5200);
   });
 });
 

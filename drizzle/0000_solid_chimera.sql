@@ -98,6 +98,7 @@ CREATE TABLE "payments" (
 	"method" text NOT NULL,
 	"provider" text,
 	"provider_ref" text,
+	"pay_url" text,
 	"amount_cents" integer NOT NULL,
 	"fee_cents" integer DEFAULT 0 NOT NULL,
 	"status" text NOT NULL,
@@ -141,6 +142,7 @@ CREATE TABLE "stores" (
 	"name_zh" text NOT NULL,
 	"name_en" text NOT NULL,
 	"settings" jsonb NOT NULL,
+	"order_seq" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "stores_slug_unique" UNIQUE("slug")
 );

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { PgDatabase } from "drizzle-orm/pg-core";
 import * as schema from "./schema";
@@ -12,6 +13,7 @@ export async function createPgliteDb(dataDir?: string): Promise<DB> {
   const { PGlite } = await import("@electric-sql/pglite");
   const { drizzle } = await import("drizzle-orm/pglite");
   const { migrate } = await import("drizzle-orm/pglite/migrator");
+  if (dataDir) fs.mkdirSync(path.dirname(dataDir), { recursive: true });
   const client = dataDir ? new PGlite(dataDir) : new PGlite();
   const db = drizzle(client, { schema });
   await migrate(db, { migrationsFolder: MIGRATIONS });
@@ -45,6 +47,8 @@ export function getDb(): Promise<DB> {
         }
         return db;
       });
+    // A failed start must not be remembered, or every later request fails too.
+    g.__kaisenDb.catch(() => { g.__kaisenDb = undefined; });
   }
   return g.__kaisenDb;
 }

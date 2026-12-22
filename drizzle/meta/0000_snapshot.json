@@ -1,5 +1,5 @@
 {
-  "id": "00e14de6-1f19-4cd6-aed3-0d4bab27129e",
+  "id": "5a363bc6-f2f7-4529-9a67-565e957875c6",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -851,6 +851,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "pay_url": {
+          "name": "pay_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "amount_cents": {
           "name": "amount_cents",
           "type": "integer",
@@ -1236,6 +1242,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "order_seq": {
+          "name": "order_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "created_at": {
           "name": "created_at",

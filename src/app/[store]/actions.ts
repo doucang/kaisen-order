@@ -1,0 +1,54 @@
+"use server";
+import { z } from "zod";
+import { getDb } from "@/db/client";
+import { placeOrder, retryPayment } from "@/core/orders";
+import { redirect } from "next/navigation";
+import { OrderError } from "@/core/types";
+
+const Input = z.object({
+  channel: z.enum(["preorder", "sameday"]),
+  batchId: z.number().int().optional(),
+  fulfil: z.enum(["pickup", "delivery"]),
+  fulfilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  slot: z.string().max(20),
+  items: z.array(z.object({
+    productId: z.number().int(),
+    qty: z.number().int().min(1).max(50),
+    options: z.array(z.object({ groupId: z.string(), choiceId: z.string() })).optional(),
+  })).min(1).max(40),
+  name: z.string().max(80),
+  phone: z.string().max(30),
+  address: z.string().max(300).optional(),
+  postcode: z.string().max(10).optional(),
+  note: z.string().max(500).optional(),
+  payMethod: z.enum(["online", "cash"]),
+  lang: z.enum(["zh", "en"]),
+});
+
+export type SubmitResult = { ok: true; url: string } | { ok: false; code: string; detail?: Record<string, unknown> };
+
+/** Called from the checkout form. Everything is checked and priced again on the server. */
+export async function submitOrder(storeSlug: string, raw: unknown): Promise<SubmitResult> {
+  const parsed = Input.safeParse(raw);
+  if (!parsed.success) return { ok: false, code: "other" };
+  try {
+    const db = await getDb();
+    const { order, payUrl } = await placeOrder(db, storeSlug, parsed.data);
+    return { ok: true, url: payUrl ?? `/${storeSlug}/o/${order.token}` };
+  } catch (e) {
+    if (e instanceof OrderError) return { ok: false, code: e.code, detail: e.detail };
+    console.error("submitOrder failed", e);
+    return { ok: false, code: "other" };
+  }
+}
+
+/** "Pay now" on the order page when the earlier attempt failed. */
+export async function payAgain(storeSlug: string, token: string) {
+  let url = `/${storeSlug}/o/${token}`;
+  try {
+    url = await retryPayment(await getDb(), storeSlug, token);
+  } catch (e) {
+    if (!(e instanceof OrderError)) throw e;
+  }
+  redirect(url);
+}

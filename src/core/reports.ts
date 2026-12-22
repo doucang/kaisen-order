@@ -1,0 +1,119 @@
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import type { DB } from "@/db/client";
+import { auditLog, customers, orderItems, orders, payments, staff, type OrderStatus } from "@/db/schema";
+import { PREP_STATUSES, type Order } from "./orders";
+import { localDayRange } from "./time";
+
+export type OrderItem = typeof orderItems.$inferSelect;
+export interface OrderView extends Order {
+  items: OrderItem[];
+  /** Money received less money returned. */
+  paidCents: number;
+  refundedCents: number;
+  /** Still to collect. A refund never turns into a debt. */
+  owedCents: number;
+  noShowCount: number;
+}
+
+export const OPEN_STATUSES: OrderStatus[] = ["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery", "refund_due"];
+
+async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
+  if (!rows.length) return [];
+  const ids = rows.map((o) => o.id);
+  const items = await db.select().from(orderItems).where(inArray(orderItems.orderId, ids)).orderBy(asc(orderItems.id));
+  const paid = await db.select({ orderId: payments.orderId, kind: payments.kind, n: sql<number>`sum(${payments.amountCents})::int` })
+    .from(payments).where(and(inArray(payments.orderId, ids), eq(payments.status, "succeeded"))).groupBy(payments.orderId, payments.kind);
+  const custIds = [...new Set(rows.map((o) => o.customerId).filter((x): x is number => x != null))];
+  const cust = custIds.length
+    ? await db.select({ id: customers.id, n: customers.noShowCount }).from(customers).where(inArray(customers.id, custIds)) : [];
+  const sum = (orderId: number, kind: "charge" | "refund") => paid.find((p) => p.orderId === orderId && p.kind === kind)?.n ?? 0;
+  const noShow = new Map(cust.map((c) => [c.id, c.n]));
+  return rows.map((o) => {
+    const charged = sum(o.id, "charge");
+    const refunded = -sum(o.id, "refund");
+    return {
+      ...o, items: items.filter((i) => i.orderId === o.id),
+      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0),
+      noShowCount: o.customerId ? noShow.get(o.customerId) ?? 0 : 0,
+    };
+  });
+}
+
+export async function listOrders(db: DB, storeId: number, f: { statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; limit?: number }): Promise<OrderView[]> {
+  const conds = [eq(orders.storeId, storeId)];
+  if (f.statuses) conds.push(inArray(orders.status, f.statuses));
+  if (f.fulfilDate) conds.push(eq(orders.fulfilDate, f.fulfilDate));
+  if (f.fulfil) conds.push(eq(orders.fulfil, f.fulfil));
+  const rows = await db.select().from(orders).where(and(...conds))
+    .orderBy(asc(orders.fulfilDate), asc(orders.slot), desc(orders.id)).limit(f.limit ?? 200);
+  return hydrate(db, rows);
+}
+
+export async function getOrderByToken(db: DB, storeId: number, token: string): Promise<(OrderView & { payUrl: string | null }) | undefined> {
+  const [o] = await db.select().from(orders).where(and(eq(orders.storeId, storeId), eq(orders.token, token)));
+  if (!o) return undefined;
+  const [view] = await hydrate(db, [o]);
+  const [pending] = await db.select({ payUrl: payments.payUrl }).from(payments)
+    .where(and(eq(payments.orderId, o.id), eq(payments.status, "pending"), eq(payments.kind, "charge")));
+  return { ...view, payUrl: pending?.payUrl ?? null };
+}
+
+export interface PrepRow { productId: number; nameZh: string; nameEn: string; confirmed: number; unconfirmed: number; bySlot: Record<string, number> }
+
+/** What the kitchen must prepare for one day: totals per product, split by time slot. */
+export async function prepList(db: DB, storeId: number, date: string): Promise<PrepRow[]> {
+  const rows = await db.select({
+    productId: orderItems.productId, nameZh: orderItems.nameZh, nameEn: orderItems.nameEn,
+    slot: orders.slot, fulfil: orders.fulfil, status: orders.status, qty: sql<number>`sum(${orderItems.qty})::int`,
+  }).from(orderItems).innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(and(eq(orders.storeId, storeId), eq(orders.fulfilDate, date), inArray(orders.status, [...PREP_STATUSES, "pending_confirm"])))
+    .groupBy(orderItems.productId, orderItems.nameZh, orderItems.nameEn, orders.slot, orders.fulfil, orders.status);
+  const out = new Map<number, PrepRow>();
+  for (const r of rows) {
+    const row = out.get(r.productId) ?? { productId: r.productId, nameZh: r.nameZh, nameEn: r.nameEn, confirmed: 0, unconfirmed: 0, bySlot: {} };
+    if (r.status === "pending_confirm") row.unconfirmed += r.qty;
+    else {
+      row.confirmed += r.qty;
+      const key = `${r.fulfil}|${r.slot}`;
+      row.bySlot[key] = (row.bySlot[key] ?? 0) + r.qty;
+    }
+    out.set(r.productId, row);
+  }
+  return [...out.values()].sort((a, b) => a.productId - b.productId);
+}
+
+export interface DayClose {
+  onlineCents: number; onlineFeeCents: number; cashCents: number;
+  refundOnlineCents: number; refundCashCents: number; refundCreditCents: number;
+  cashRows: { orderCode: string; amountCents: number; staffName: string | null; at: Date; kind: string }[];
+  countedCents: number | null;
+}
+
+/** Money received and returned on one store-local day, by route. */
+export async function dayClose(db: DB, storeId: number, date: string, timeZone: string): Promise<DayClose> {
+  const [from, to] = localDayRange(date, timeZone);
+  const rows = await db.select({
+    kind: payments.kind, method: payments.method, amountCents: payments.amountCents, feeCents: payments.feeCents,
+    at: payments.settledAt, orderCode: orders.code, staffName: staff.name,
+  }).from(payments).innerJoin(orders, eq(orders.id, payments.orderId)).leftJoin(staff, eq(staff.id, payments.staffId))
+    .where(and(eq(payments.storeId, storeId), eq(payments.status, "succeeded"), gte(payments.settledAt, from), lt(payments.settledAt, to)))
+    .orderBy(asc(payments.settledAt));
+  const d: DayClose = { onlineCents: 0, onlineFeeCents: 0, cashCents: 0, refundOnlineCents: 0, refundCashCents: 0, refundCreditCents: 0, cashRows: [], countedCents: null };
+  for (const r of rows) {
+    if (r.kind === "charge" && r.method === "online") { d.onlineCents += r.amountCents; d.onlineFeeCents += r.feeCents; }
+    else if (r.kind === "charge") d.cashCents += r.amountCents;
+    else if (r.method === "online") d.refundOnlineCents += -r.amountCents;
+    else if (r.method === "cash") d.refundCashCents += -r.amountCents;
+    else d.refundCreditCents += -r.amountCents;
+    if (r.method === "cash") d.cashRows.push({ orderCode: r.orderCode, amountCents: r.amountCents, staffName: r.staffName, at: r.at!, kind: r.kind });
+  }
+  const [count] = await db.select().from(auditLog)
+    .where(and(eq(auditLog.storeId, storeId), eq(auditLog.action, "cash_count"), sql`${auditLog.detail}->>'date' = ${date}`))
+    .orderBy(desc(auditLog.id)).limit(1);
+  if (count) d.countedCents = Number((count.detail as { countedCents: number }).countedCents);
+  return d;
+}
+
+export async function recordCashCount(db: DB, storeId: number, staffId: number, date: string, countedCents: number) {
+  await db.insert(auditLog).values({ storeId, staffId, action: "cash_count", detail: { date, countedCents } });
+}

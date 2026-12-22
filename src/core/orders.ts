@@ -38,7 +38,7 @@ export interface PlaceOrderInput {
 }
 
 /** Statuses that occupy a time slot. */
-const SLOT_STATUSES: OrderStatus[] = ["pending_payment", "pending_confirm", "confirmed", "ready", "out_for_delivery", "completed"];
+export const SLOT_STATUSES: OrderStatus[] = ["pending_payment", "pending_confirm", "confirmed", "ready", "out_for_delivery", "completed"];
 
 export function zoneFor(settings: StoreSettings, postcode: string): Zone | undefined {
   const pc = postcode.trim();
@@ -170,8 +170,9 @@ async function checkRules(tx: Tx, store: Store, input: PlaceOrderInput, now: Dat
 }
 
 async function nextCode(tx: Tx, storeId: number): Promise<string> {
-  const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(orders).where(eq(orders.storeId, storeId));
-  return "K" + String(n + 1).padStart(4, "0");
+  const [{ n }] = await tx.update(stores).set({ orderSeq: sql`${stores.orderSeq} + 1` })
+    .where(eq(stores.id, storeId)).returning({ n: stores.orderSeq });
+  return "K" + String(n).padStart(4, "0");
 }
 
 export interface PlacedOrder { order: Order; payUrl: string | null }
@@ -236,19 +237,8 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
   });
 
   if (order.payMethod !== "online") return { order, payUrl: null };
-
-  const provider = getProvider();
   try {
-    const charge = await provider.createCharge({
-      orderCode: order.code, amountCents: order.totalCents,
-      customerName: order.customerName, customerPhone: order.customerPhone,
-      returnUrl: `/${storeSlug}/o/${order.token}`,
-    });
-    await db.insert(payments).values({
-      storeId: order.storeId, orderId: order.id, kind: "charge", method: "online",
-      provider: provider.name, providerRef: charge.ref, amountCents: order.totalCents, status: "pending",
-    });
-    return { order, payUrl: charge.payUrl };
+    return { order, payUrl: await openCharge(db, storeSlug, order) };
   } catch (e) {
     // The provider could not open a bill: give the stock back instead of leaving a dead hold.
     await db.transaction(async (tx) => {
@@ -256,6 +246,39 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
       await setStatus(tx, order.id, "cancelled");
       await audit(tx, order.storeId, "charge_failed", order.id, null, { error: String(e) });
     });
+    throw new OrderError("payment_unavailable");
+  }
+}
+
+async function openCharge(db: DB, storeSlug: string, order: Order): Promise<string> {
+  const provider = getProvider();
+  const charge = await provider.createCharge({
+    orderCode: order.code, amountCents: order.totalCents,
+    customerName: order.customerName, customerPhone: order.customerPhone,
+    returnUrl: `/${storeSlug}/o/${order.token}`,
+  });
+  await db.insert(payments).values({
+    storeId: order.storeId, orderId: order.id, kind: "charge", method: "online",
+    provider: provider.name, providerRef: charge.ref, payUrl: charge.payUrl, amountCents: order.totalCents, status: "pending",
+  });
+  return charge.payUrl;
+}
+
+/**
+ * Give the customer a fresh payment page when the first attempt failed and
+ * the hold is still running. An attempt that is still open is reused.
+ */
+export async function retryPayment(db: DB, storeSlug: string, token: string, now = new Date()): Promise<string> {
+  await expireHolds(db, now);
+  const [row] = await db.select({ order: orders }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId))
+    .where(and(eq(stores.slug, storeSlug), eq(orders.token, token)));
+  if (!row || row.order.status !== "pending_payment") throw new OrderError("bad_status");
+  const [open] = await db.select().from(payments)
+    .where(and(eq(payments.orderId, row.order.id), eq(payments.kind, "charge"), eq(payments.status, "pending")));
+  if (open?.payUrl) return open.payUrl;
+  try {
+    return await openCharge(db, storeSlug, row.order);
+  } catch {
     throw new OrderError("payment_unavailable");
   }
 }
@@ -330,6 +353,9 @@ export async function handlePaymentEvent(db: DB, provider: string, evt: PaymentE
         return "refund_due";
       }
     }
+    // A second successful charge for an order that is already settled (the customer paid
+    // on two payment pages): keep the money on record so staff can see it and refund it.
+    await audit(tx, order.storeId, "extra_payment", order.id, null, { ref: evt.ref, amountCents: evt.amountCents });
     return "applied";
   });
 }
@@ -345,6 +371,13 @@ async function loadForStaff(tx: Tx, storeId: number, orderId: number): Promise<O
 export async function paidCents(db: DB | Tx, orderId: number): Promise<number> {
   const [{ n }] = await db.select({ n: sql<number>`coalesce(sum(${payments.amountCents}), 0)::int` })
     .from(payments).where(and(eq(payments.orderId, orderId), eq(payments.status, "succeeded")));
+  return n;
+}
+
+/** Money received for an order, before refunds. What is still owed is the total less this. */
+export async function chargedCents(db: DB | Tx, orderId: number): Promise<number> {
+  const [{ n }] = await db.select({ n: sql<number>`coalesce(sum(${payments.amountCents}), 0)::int` })
+    .from(payments).where(and(eq(payments.orderId, orderId), eq(payments.kind, "charge"), eq(payments.status, "succeeded")));
   return n;
 }
 
@@ -366,7 +399,7 @@ const NEXT: Partial<Record<OrderStatus, OrderStatus[]>> = {
   out_for_delivery: ["completed", "ready"],
 };
 
-export interface AdvanceOpts { cashCollected?: boolean; deliveredPhoto?: string }
+export interface AdvanceOpts { cashCollected?: boolean; deliveredPhoto?: string; deliveryOnly?: boolean }
 
 /**
  * Move an order forward. Completing an order that still owes money requires
@@ -376,9 +409,10 @@ export async function advanceOrder(db: DB, storeId: number, orderId: number, to:
   await db.transaction(async (tx) => {
     const o = await loadForStaff(tx, storeId, orderId);
     if (!NEXT[o.status]?.includes(to)) throw new OrderError("bad_status");
+    if (opts.deliveryOnly && o.fulfil !== "delivery") throw new OrderError("bad_status");
     if (to === "out_for_delivery" && o.fulfil !== "delivery") throw new OrderError("bad_status");
     if (to === "completed") {
-      const owed = o.totalCents - (await paidCents(tx, o.id));
+      const owed = o.totalCents - (await chargedCents(tx, o.id));
       if (owed > 0) {
         if (!opts.cashCollected) throw new OrderError("unpaid", { owedCents: owed });
         await tx.insert(payments).values({
@@ -451,3 +485,6 @@ export async function refundOrder(db: DB, storeId: number, orderId: number, amou
     if (o.status === "refund_due" && (await paidCents(tx, o.id)) === 0) await setStatus(tx, o.id, "cancelled");
   });
 }
+
+/** Statuses whose stock is taken and which the kitchen must prepare. */
+export const PREP_STATUSES: OrderStatus[] = ["confirmed", "ready", "out_for_delivery", "completed"];

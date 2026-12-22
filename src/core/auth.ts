@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
 export function hashPin(pin: string): string {
   const salt = crypto.randomBytes(8).toString("hex");
@@ -13,13 +15,28 @@ export function verifyPin(pin: string, stored: string): boolean {
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
 
-const secret = () => {
-  const s = process.env.SESSION_SECRET;
-  if (!s && process.env.NODE_ENV === "production" && process.env.DATABASE_URL) {
-    throw new Error("SESSION_SECRET must be set in production");
+let cached: string | undefined;
+
+/**
+ * Key that signs staff sessions. On a real deployment it must be set as
+ * SESSION_SECRET. A local run with the embedded database makes its own random
+ * key and keeps it in .data/, so there is never a shared default.
+ */
+function secret(): string {
+  if (cached) return cached;
+  const env = process.env.SESSION_SECRET;
+  if (env) return (cached = env);
+  if (process.env.DATABASE_URL) throw new Error("SESSION_SECRET must be set");
+  const file = path.join(process.cwd(), ".data", "session.key");
+  try {
+    cached = fs.readFileSync(file, "utf8").trim();
+  } catch {
+    cached = crypto.randomBytes(32).toString("hex");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, cached, { mode: 0o600 });
   }
-  return s ?? "dev-only-session-secret";
-};
+  return cached;
+}
 
 export interface Session { staffId: number; storeId: number; role: "owner" | "staff" | "driver"; name: string; exp: number }
 
