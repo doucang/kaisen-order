@@ -9,6 +9,7 @@ import { requireStaff } from "../lib/session";
 import { logout } from "../admin/actions";
 import { ERR_ZH } from "../admin/labels";
 import OrderCard from "../admin/OrderCard";
+import Live from "../lib/Live";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,7 @@ export default async function Driver({ searchParams }: PageProps<"/driver">) {
       <div className="top"><b>配送 · {store.nameZh}</b><span className="note" style={{ color: "#fff" }}>{session.name}</span><form action={logout}><button>退出</button></form></div>
       <main className="wrap" style={{ maxWidth: 620 }}>
         {err && <p className="banner" role="alert">{ERR_ZH[err] ?? "没有成功，请再试一次。"}</p>}
+        <Live everyMs={30000} />
         <div className="chips">
           <Link className="chip" href="/driver" prefetch={false} aria-current={d === today}>今天</Link>
           <Link className="chip" href="/driver?d=tomorrow" prefetch={false} aria-current={d !== today}>明天</Link>

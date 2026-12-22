@@ -54,7 +54,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
         <div className="panel">
           <h3>{t("items")}</h3>
           {o.items.map((i) => (
-            <div className="line" key={i.id}>
+            <div className="line flat" key={i.id}>
               <div>{pick(lang, i.nameZh, i.nameEn)} × {i.qty}
                 {i.options.length > 0 && <div className="note">{i.options.map((c) => pick(lang, c.nameZh, c.nameEn)).join(", ")}</div>}
               </div>
@@ -73,7 +73,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
         {o.fulfil === "delivery" && <p className="note" style={{ marginTop: 8 }}>{t("ruleFail")}</p>}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
           {wa && <a className="btn" href={wa}>{t("askStore")}</a>}
-          <a className="btn" href={menuUrl}>{t("orderAgain")}</a>
+          <a className="btn" href={`/${slug}?again=${token}${lang === "en" ? "&lang=en" : ""}`}>{t("orderAgain")}</a>
         </div>
       </main>
     </>

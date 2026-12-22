@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, like, lt, or, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { auditLog, customers, orderItems, orders, payments, staff, type OrderStatus } from "@/db/schema";
 import { PREP_STATUSES, type Order } from "./orders";
@@ -39,8 +39,18 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
   });
 }
 
-export async function listOrders(db: DB, storeId: number, f: { statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; limit?: number }): Promise<OrderView[]> {
+export async function listOrders(db: DB, storeId: number, f: { statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; slot?: string; search?: string; limit?: number }): Promise<OrderView[]> {
   const conds = [eq(orders.storeId, storeId)];
+  if (f.slot) conds.push(eq(orders.slot, f.slot));
+  if (f.search?.trim()) {
+    // Order code, customer name, or any run of digits from the phone number.
+    const q = f.search.trim().replace(/[%_\\]/g, "");
+    const digits = q.replace(/\D/g, "").replace(/^0/, "");
+    conds.push(or(
+      ilike(orders.code, `%${q}%`), ilike(orders.customerName, `%${q}%`),
+      digits.length >= 3 ? like(orders.customerPhone, `%${digits}%`) : sql`false`,
+    )!);
+  }
   if (f.statuses) conds.push(inArray(orders.status, f.statuses));
   if (f.fulfilDate) conds.push(eq(orders.fulfilDate, f.fulfilDate));
   if (f.fulfil) conds.push(eq(orders.fulfil, f.fulfil));

@@ -1,6 +1,7 @@
 import type { OrderView } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { fmtDate } from "@/i18n";
+import ConfirmButton from "../lib/ConfirmButton";
 import { actAdvance, actCancel, actConfirm, actRefund } from "./actions";
 import { CHANNEL_ZH, STATUS_TONE, STATUS_ZH } from "./labels";
 
@@ -54,8 +55,8 @@ export default function OrderCard({ o, back, currency, driver = false }: { o: Or
           <summary>取消、退款</summary>
           {["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery"].includes(o.status) && (
             <div style={{ display: "grid", gap: 8, gridTemplateColumns: "1fr 1fr" }}>
-              <form action={actCancel}>{hidden}<button className="btn sm block">取消订单</button></form>
-              <form action={actCancel}>{hidden}<input type="hidden" name="noShow" value="1" /><button className="btn sm block">客人没来，取消并记一次</button></form>
+              <form action={actCancel}>{hidden}<ConfirmButton className="btn sm block" ask={`确定取消 ${o.code}（${o.customerName}）吗？`}>取消订单</ConfirmButton></form>
+              <form action={actCancel}>{hidden}<input type="hidden" name="noShow" value="1" /><ConfirmButton className="btn sm block" ask={`确定把 ${o.code} 记为客人没来并取消吗？`}>客人没来，取消并记一次</ConfirmButton></form>
             </div>
           )}
           {o.paidCents > 0 && (
@@ -65,7 +66,7 @@ export default function OrderCard({ o, back, currency, driver = false }: { o: Or
                 <option value="original">原路退回</option><option value="cash">退现金</option><option value="credit">记作店内余额</option>
               </select></label>
               <label>原因<input name="reason" required /></label>
-              <button className="btn sm">退款</button>
+              <ConfirmButton className="btn sm" ask={`确定给 ${o.code} 退款吗？`}>退款</ConfirmButton>
             </form>
           )}
           {o.paidCents > 0 && ["cancelled"].includes(o.status) && <p className="note">这张单已取消，但还有 {money(o.paidCents)} 没退。</p>}

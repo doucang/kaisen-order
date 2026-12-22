@@ -8,8 +8,10 @@ import { formatMoney } from "@/core/money";
 import { addDays, localParts, toLocalInput } from "@/core/time";
 import { fmtDate, fmtTime } from "@/i18n";
 import { requireStaff } from "../lib/session";
-import { actBatchClose, actBatchNew, actCashCount, actPause, actPin, actProduct, actQuota, actSettings, actStock, logout } from "./actions";
-import { ERR_ZH } from "./labels";
+import ConfirmButton from "../lib/ConfirmButton";
+import Live from "../lib/Live";
+import { actBatchClose, actBatchNew, actCashCount, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotReady, actStockAll, logout } from "./actions";
+import { CATEGORY_ZH, ERR_ZH } from "./labels";
 import OrderCard from "./OrderCard";
 
 export const dynamic = "force-dynamic";
@@ -52,7 +54,8 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
           <input type="hidden" name="paused" value={s.sameDayPaused ? "0" : "1"} />
           <button className={`btn block ${s.sameDayPaused ? "pri" : ""}`}>{s.sameDayPaused ? "当天单已暂停，点这里恢复接单" : "暂停接当天单"}</button>
         </form>
-        {tab === "orders" && <Orders db={db} store={store} today={today} f={one(sp.f) || "todo"} />}
+        {(tab === "orders" || tab === "prep") && <Live everyMs={20000} waiting={toConfirm} />}
+        {tab === "orders" && <Orders db={db} store={store} today={today} f={one(sp.f) || "todo"} q={one(sp.q).slice(0, 40)} />}
         {tab === "prep" && <Prep db={db} store={store} today={today} date={one(sp.d)} />}
         {tab === "cash" && <Cash db={db} store={store} today={today} date={one(sp.d)} />}
         {tab === "settings" && <Settings db={db} store={store} owner={session.role === "owner"} />}
@@ -67,7 +70,7 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机" } as const;
 
-async function Orders({ db, store, today, f }: { db: DB; store: Store; today: string; f: string }) {
+async function Orders({ db, store, today, f, q }: { db: DB; store: Store; today: string; f: string; q: string }) {
   const filters: Record<string, { label: string; q: Parameters<typeof listOrders>[2] }> = {
     todo: { label: "没做完的", q: { statuses: OPEN_STATUSES } },
     today: { label: "今天", q: { fulfilDate: today } },
@@ -75,17 +78,25 @@ async function Orders({ db, store, today, f }: { db: DB; store: Store; today: st
     done: { label: "已结束", q: { statuses: ["completed", "cancelled", "expired"] as OrderStatus[], limit: 60 } },
   };
   const cur = filters[f] ? f : "todo";
-  const list = await listOrders(db, store.id, filters[cur].q);
+  // Searching looks through every order, whatever tab was open.
+  const list = await listOrders(db, store.id, q ? { search: q, limit: 40 } : filters[cur].q);
   const rank = (st: OrderStatus) => (st === "pending_confirm" || st === "refund_due" ? 0 : 1);
-  if (cur === "todo") list.sort((a, b) => rank(a.status) - rank(b.status));
-  if (cur === "done") list.sort((a, b) => b.id - a.id);
+  if (!q && cur === "todo") list.sort((a, b) => rank(a.status) - rank(b.status));
+  if (q || cur === "done") list.sort((a, b) => b.id - a.id);
+  const back = q ? `/admin?q=${encodeURIComponent(q)}` : `/admin?f=${cur}`;
   return (
     <>
-      <div className="chips">
-        {Object.entries(filters).map(([k, v]) => <a key={k} className="chip" href={`/admin?f=${k}`} aria-current={cur === k}>{v.label}</a>)}
-      </div>
-      {list.length === 0 && <p className="note">这里没有订单。</p>}
-      {list.map((o) => <OrderCard key={o.id} o={o} back={`/admin?f=${cur}`} currency={store.settings.currency} />)}
+      <form className="search" action="/admin" method="get">
+        <input name="q" type="search" defaultValue={q} placeholder="找单：单号、姓名或电话" aria-label="找单" enterKeyHint="search" />
+        <button className="btn sm">找</button>
+      </form>
+      {q ? <p className="note" style={{ marginBottom: 10 }}>“{q}”找到 {list.length} 张单。<a href={`/admin?f=${cur}`}>清除，回到列表</a></p> : (
+        <div className="chips">
+          {Object.entries(filters).map(([k, v]) => <a key={k} className="chip" href={`/admin?f=${k}`} aria-current={cur === k}>{v.label}</a>)}
+        </div>
+      )}
+      {list.length === 0 && <p className="note">{q ? "没有找到。可以只输单号后几位，或电话的后四位。" : "这里没有订单。"}</p>}
+      {list.map((o) => <OrderCard key={o.id} o={o} back={back} currency={store.settings.currency} />)}
     </>
   );
 }
@@ -100,6 +111,11 @@ async function Prep({ db, store, today, date }: { db: DB; store: Store; today: s
   const rows = await prepList(db, store.id, d);
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r.bySlot)))].sort();
   const head = (k: string) => `${k.startsWith("delivery") ? "配送" : "自取"} ${k.split("|")[1]}`;
+  const active = await listOrders(db, store.id, { fulfilDate: d, statuses: ["confirmed", "ready", "out_for_delivery"] });
+  const slots = [...new Set(active.map((o) => `${o.fulfil}|${o.slot}`))].sort().map((key) => {
+    const mine = active.filter((o) => `${o.fulfil}|${o.slot}` === key);
+    return { key, fulfil: mine[0].fulfil, slot: mine[0].slot, total: mine.length, waiting: mine.filter((o) => o.status === "confirmed").length };
+  });
   return (
     <>
       <div className="chips">
@@ -119,6 +135,16 @@ async function Prep({ db, store, today, date }: { db: DB; store: Store; today: s
           </table>
         </div>
       )}
+      {slots.length > 0 && <h3 style={{ marginTop: 18 }}>按时段出货</h3>}
+      {slots.map((x) => (
+        <form action={actSlotReady} className="panel" key={x.key} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <input type="hidden" name="back" value={`/admin?tab=prep&d=${d}`} /><input type="hidden" name="date" value={d} />
+          <input type="hidden" name="fulfil" value={x.fulfil} /><input type="hidden" name="slot" value={x.slot} />
+          <div style={{ marginRight: "auto" }}><b>{x.fulfil === "delivery" ? "配送" : "自取"} {x.slot}</b>
+            <div className="note">共 {x.total} 单，待备 {x.waiting} 单{x.total - x.waiting > 0 ? `，已备好 ${x.total - x.waiting} 单` : ""}</div></div>
+          {x.waiting > 0 ? <ConfirmButton className="btn pri" ask={`${x.slot} 这个时段的 ${x.waiting} 单都备好了吗？`}>这 {x.waiting} 单都备好了</ConfirmButton> : <span className="tag ok">都备好了</span>}
+        </form>
+      ))}
       <p className="note" style={{ marginTop: 10 }}>“已订上”是已付款或店员已确认的单。“现金未确认”的还没占名额，确认后才会加进来。</p>
     </>
   );
@@ -173,12 +199,15 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
     <>
       <h2>今天的现货（当天单用）</h2>
       <p className="note">留空表示不限量。柜台卖掉了就在这里改小，网上马上跟着变。</p>
-      {list.filter((p) => p.sellSameday && p.active).map((p) => (
-        <form action={actStock} className="rowform" key={p.id} style={{ marginTop: 8 }}>{back}<input type="hidden" name="productId" value={p.id} />
-          <label>{p.nameZh}<input name="sameDayStock" type="number" min="0" defaultValue={p.sameDayStock ?? ""} /></label>
-          <button className="btn sm">保存</button>
-        </form>
-      ))}
+      <form action={actStockAll} className="panel" style={{ marginTop: 8 }}>{back}
+        <div className="bulk">
+          {list.filter((p) => p.sellSameday && p.active).map((p) => (
+            <label key={p.id} style={{ display: "contents" }}><span>{p.nameZh}</span>
+              <input name={`stock_${p.id}`} type="number" inputMode="numeric" min="0" defaultValue={p.sameDayStock ?? ""} placeholder="不限" aria-label={`${p.nameZh} 现货`} /></label>
+          ))}
+        </div>
+        <button className="btn pri block" style={{ marginTop: 12 }}>保存全部现货</button>
+      </form>
       {!owner && <p className="note" style={{ marginTop: 20 }}>其他设置要用店主的密码登录才能改。</p>}
       {owner && <>
         <h2 style={{ marginTop: 28 }}>预订批次和限量</h2>
@@ -186,17 +215,19 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
           <div className="panel" key={b.id}>
             <h3>{b.nameZh} · 到货 {fmtDate("zh", b.arriveDate)}</h3>
             <p className="note">截单 {toLocalInput(b.cutoffAt, s.timezone).replace("T", " ")} · 可取可送的日期 {b.fulfilDates.join("、")}</p>
-            {list.filter((p) => p.sellPreorder).map((p) => {
-              const it = items.find((i) => i.batchId === b.id && i.productId === p.id);
-              return (
-                <form action={actQuota} className="rowform" key={p.id} style={{ marginTop: 8 }}>{back}
-                  <input type="hidden" name="batchId" value={b.id} /><input type="hidden" name="productId" value={p.id} />
-                  <label>{p.nameZh}（已订 {it?.reserved ?? 0}）<input name="quota" type="number" min="0" defaultValue={it?.quota ?? 0} required /></label>
-                  <button className="btn sm">保存限量</button>
-                </form>
-              );
-            })}
-            <form action={actBatchClose} style={{ marginTop: 12 }}>{back}<input type="hidden" name="batchId" value={b.id} /><button className="btn sm">现在截单</button></form>
+            <form action={actQuotaAll} style={{ marginTop: 10 }}>{back}<input type="hidden" name="batchId" value={b.id} />
+              <div className="bulk">
+                {list.filter((p) => p.sellPreorder && p.active).map((p) => {
+                  const it = items.find((i) => i.batchId === b.id && i.productId === p.id);
+                  return (
+                    <label key={p.id} style={{ display: "contents" }}><span>{p.nameZh}<small>已订 {it?.reserved ?? 0}</small></span>
+                      <input name={`quota_${p.id}`} type="number" inputMode="numeric" min="0" defaultValue={it?.quota ?? 0} required aria-label={`${p.nameZh} 限量`} /></label>
+                  );
+                })}
+              </div>
+              <button className="btn pri block" style={{ marginTop: 12 }}>保存这一批的全部限量</button>
+            </form>
+            <form action={actBatchClose} style={{ marginTop: 12 }}>{back}<input type="hidden" name="batchId" value={b.id} /><ConfirmButton className="btn sm" ask="现在截单后，客人就不能再预订这一批了。确定吗？">现在截单</ConfirmButton></form>
           </div>
         ))}
         <details className="panel"><summary><b>开新一批</b></summary>
@@ -205,10 +236,12 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
             <label>名称（英文）<input name="nameEn" defaultValue="This week's arrival" /></label>
             <label>到货日<input name="arriveDate" type="date" required /></label>
             <label>截单时间<input name="cutoff" type="datetime-local" required /></label>
-            <label>可取可送的日期（逗号隔开）<input name="fulfilDates" placeholder="2026-12-26, 2026-12-27" required /></label>
+            <label>可取可送的第 1 天<input name="fulfilDate" type="date" required /></label>
+            <label>第 2 天（没有就不选）<input name="fulfilDate" type="date" /></label>
+            <label>第 3 天（没有就不选）<input name="fulfilDate" type="date" /></label>
             <button className="btn sm">开批</button>
           </form>
-          <p className="note">限量会先照上一批复制过来，开批后可以逐个改。</p>
+          <p className="note">限量会先照上一批复制过来，开批后可以一起改。</p>
         </details>
 
         <h2 style={{ marginTop: 28 }}>商品</h2>
@@ -220,6 +253,8 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
               <label>中文说明<input name="descZh" defaultValue={p?.descZh} /></label>
               <label>英文说明<input name="descEn" defaultValue={p?.descEn} /></label>
               <label>价格（{s.currency}）<input name="price" type="number" step="0.01" min="0" defaultValue={rm(p?.priceCents ?? null)} required /></label>
+              <label>类别<select name="category" defaultValue={p?.category ?? "main"}>
+                {Object.entries(CATEGORY_ZH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
               <label>排序<input name="sort" type="number" defaultValue={p?.sort ?? 50} /></label>
               <label>图片地址<input name="image" defaultValue={p?.image ?? ""} /></label>
               <label>当天现货（空为不限）<input name="sameDayStock" type="number" min="0" defaultValue={p?.sameDayStock ?? ""} /></label>

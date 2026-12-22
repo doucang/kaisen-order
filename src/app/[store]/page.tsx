@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/client";
 import { getMenu, getStore } from "@/core/catalog";
@@ -5,7 +6,8 @@ import { expireHolds } from "@/core/orders";
 import { isTestMode } from "@/payments/webhook";
 import type { Lang } from "@/core/types";
 import { tr, pick } from "@/i18n";
-import Shop from "./Shop";
+import { getOrderByToken } from "@/core/reports";
+import Shop, { type Again } from "./Shop";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +20,24 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
   if (!store) notFound();
   await expireHolds(db);
   const menu = await getMenu(db, store);
+  // "Order the same again" from an order page: refill the cart with what can still be had.
+  let again: Again | null = null;
+  const prev = typeof sp.again === "string" ? await getOrderByToken(db, store.id, sp.again) : undefined;
+  if (prev && (prev.channel === "preorder" || prev.channel === "sameday")) {
+    const list = prev.channel === "sameday" ? menu.sameday.products : menu.preorder?.products ?? [];
+    again = {
+      channel: prev.channel,
+      lines: prev.items.flatMap((i) => {
+        const p = list.find((x) => x.id === i.productId);
+        const qty = Math.min(i.qty, p?.left ?? i.qty);
+        if (!p || qty < 1) return [];
+        const options = i.options
+          .filter((o) => p.options.some((g) => g.id === o.groupId && g.choices.some((c) => c.id === o.choiceId)))
+          .map((o) => ({ groupId: o.groupId, choiceId: o.choiceId }));
+        return [{ productId: p.id, qty, options }];
+      }),
+    };
+  }
   const t = tr(lang);
   return (
     <>
@@ -37,7 +57,8 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
           {store.settings.gallery!.map((src) => <img key={src} src={src} alt="" loading="lazy" />)}
         </div>
       )}
-      <Shop menu={menu} lang={lang} />
+      <Shop menu={menu} lang={lang} again={again} />
+      <Link className="staff" href="/admin/login" prefetch={false}>{t("staffLogin")}</Link>
     </>
   );
 }

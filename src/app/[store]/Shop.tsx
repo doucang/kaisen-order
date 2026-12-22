@@ -1,13 +1,28 @@
 "use client";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import type { Menu, MenuProduct } from "@/core/catalog";
 import type { Lang, Zone } from "@/core/types";
 import { formatMoney } from "@/core/money";
-import { errorText, fmtDate, fmtDateTime, pick, tr } from "@/i18n";
+import { errorText, fmtDate, fmtDateTime, pick, tr, type Key } from "@/i18n";
 import { submitOrder } from "./actions";
 
 type Mode = "sameday" | "preorder";
-interface Line { key: string; productId: number; qty: number; options: { groupId: string; choiceId: string }[] }
+type Picked = { groupId: string; choiceId: string }[];
+interface Line { key: string; productId: number; qty: number; options: Picked }
+export interface Again { channel: Mode; lines: { productId: number; qty: number; options: Picked }[] }
+interface Saved {
+  carts: Record<Mode, Line[]>;
+  contact: { name: string; phone: string; address: string; postcode: string };
+  fulfil: "pickup" | "delivery";
+  pay: "online" | "cash";
+}
+
+/** The most of one line the server accepts. */
+const LINE_MAX = 50;
+const CATEGORY_ORDER = ["bowl", "box", "limited", "main", "addon"];
+
+const lineKey = (productId: number, options: Picked) =>
+  productId + ":" + options.map((o) => o.groupId + "=" + o.choiceId).sort().join(",");
 
 function findZone(zones: Zone[], postcode: string): Zone | undefined {
   const pc = postcode.trim();
@@ -15,51 +30,136 @@ function findZone(zones: Zone[], postcode: string): Zone | undefined {
   return zones.find((z) => z.postcodes.some((p) => (p.endsWith("*") ? pc.startsWith(p.slice(0, -1)) : p === pc)));
 }
 
-export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
+function load(key: string): Partial<Saved> {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** − [number] +. The number can be typed, so ten portions is not ten taps. */
+function Stepper({ value, max, min = 0, label, onChange }: { value: number; max: number; min?: number; label: string; onChange: (n: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <div className="qty">
+      <button type="button" aria-label="−" disabled={value <= min} onClick={() => onChange(value - 1)}>−</button>
+      <input
+        aria-label={label} inputMode="numeric" pattern="[0-9]*" value={draft ?? String(value)}
+        onFocus={(e) => { setDraft(String(value)); e.target.select(); }}
+        onChange={(e) => {
+          const text = e.target.value.replace(/\D/g, "").slice(0, 3);
+          setDraft(text);
+          if (text !== "" && Number(text) >= Math.max(min, 1)) onChange(Number(text));
+        }}
+        onBlur={() => setDraft(null)}
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+      />
+      <button type="button" aria-label="+" disabled={value >= max} onClick={() => onChange(value + 1)}>+</button>
+    </div>
+  );
+}
+
+const noop = () => () => {};
+
+/**
+ * The saved cart lives in the browser, so the first paint (which must match
+ * the server) starts empty and the real shop mounts once the page is live.
+ */
+export default function Shop(props: { menu: Menu; lang: Lang; again: Again | null }) {
+  const live = useSyncExternalStore(noop, () => true, () => false);
+  const storeKey = `kaisen:${props.menu.store.slug}`;
+  return live
+    ? <ShopInner key="live" {...props} storeKey={storeKey} saved={load(storeKey)} live />
+    : <ShopInner key="first" {...props} storeKey={storeKey} saved={{}} live={false} />;
+}
+
+function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; lang: Lang; again: Again | null; storeKey: string; saved: Partial<Saved>; live: boolean }) {
   const t = tr(lang);
   const s = menu.store.settings;
   const money = (c: number) => formatMoney(c, s.currency);
   const sdOpen = menu.sameday.state === "open";
-  const [mode, setMode] = useState<Mode>(sdOpen || !menu.preorder ? "sameday" : "preorder");
-  const [carts, setCarts] = useState<Record<Mode, Line[]>>({ sameday: [], preorder: [] });
-  const [choosing, setChoosing] = useState<MenuProduct | null>(null);
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [fulfil, setFulfil] = useState<"pickup" | "delivery">("pickup");
+
+  const [carts, setCarts] = useState<Record<Mode, Line[]>>(() => {
+    const base: Record<Mode, Line[]> = { sameday: saved.carts?.sameday ?? [], preorder: saved.carts?.preorder ?? [] };
+    if (again) base[again.channel] = again.lines.map((l) => ({ ...l, key: lineKey(l.productId, l.options) }));
+    return base;
+  });
+  const [mode, setMode] = useState<Mode>(() => {
+    if (again) return again.channel;
+    const want: Mode = sdOpen || !menu.preorder ? "sameday" : "preorder";
+    const other: Mode = want === "sameday" ? "preorder" : "sameday";
+    // Come back to whichever entrance holds the cart.
+    return !saved.carts?.[want]?.length && saved.carts?.[other]?.length ? other : want;
+  });
+  const [sheet, setSheet] = useState<{ p: MenuProduct; picked: Record<string, string[]>; qty: number } | null>(null);
+  const [fulfil, setFulfil] = useState<"pickup" | "delivery">(saved.fulfil ?? "pickup");
   const [date, setDate] = useState(menu.preorder?.fulfilDates[0] ?? "");
   const [slot, setSlot] = useState("");
-  const [f, setF] = useState({ name: "", phone: "", address: "", postcode: "", note: "" });
-  const [pay, setPay] = useState<"online" | "cash">("online");
+  const [f, setF] = useState({ name: "", phone: "", address: "", postcode: "", ...saved.contact, note: "" });
+  const [pay, setPay] = useState<"online" | "cash">(saved.pay ?? "online");
   const [error, setError] = useState("");
+  const [flash, setFlash] = useState("");
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pending, start] = useTransition();
+
+  // Remember the cart and contact details on this device only.
+  useEffect(() => {
+    // The stand-in painted before the saved state is read must never write over it.
+    if (!live) return;
+    if (!saved.carts && !again && carts.sameday.length + carts.preorder.length === 0 && !f.name && !f.phone) return;
+    try {
+      const { name, phone, address, postcode } = f;
+      localStorage.setItem(storeKey, JSON.stringify({ carts, contact: { name, phone, address, postcode }, fulfil, pay } satisfies Saved));
+    } catch { /* private mode: the order still works, it is just not remembered */ }
+  }, [carts, f, fulfil, pay, storeKey, saved.carts, again, live]);
+  useEffect(() => {
+    if (live && again) history.replaceState(null, "", location.pathname + (lang === "en" ? "?lang=en" : ""));
+  }, [again, lang, live]);
 
   const products = useMemo(() => (mode === "sameday" ? menu.sameday.products : menu.preorder?.products ?? []), [mode, menu]);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
-  const cart = carts[mode].filter((l) => byId.has(l.productId));
-  const setCart = (fn: (c: Line[]) => Line[]) => setCarts((all) => ({ ...all, [mode]: fn(all[mode]) }));
-  const inCart = (id: number) => cart.filter((l) => l.productId === id).reduce((n, l) => n + l.qty, 0);
-  const canAdd = (p: MenuProduct) => (mode === "sameday" ? sdOpen : true) && (p.left == null || inCart(p.id) < p.left);
-
-  const unit = (l: Line) => {
+  const canOrder = mode === "sameday" ? sdOpen : !!menu.preorder;
+  const cart = carts[mode].filter((l) => byId.has(l.productId) && l.qty > 0);
+  const inCart = (id: number, exceptKey?: string) =>
+    cart.filter((l) => l.productId === id && l.key !== exceptKey).reduce((n, l) => n + l.qty, 0);
+  /** How many of this line may be ordered: what is left, less other lines of the same dish. */
+  const maxFor = (p: MenuProduct, key: string) => Math.max(0, Math.min(LINE_MAX, p.left == null ? LINE_MAX : p.left - inCart(p.id, key)));
+  const say = (text: string) => {
+    setFlash(text);
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlash(""), 2600);
+  };
+  const setQty = (p: MenuProduct, options: Picked, want: number) => {
+    const key = lineKey(p.id, options);
+    const max = maxFor(p, key);
+    const qty = Math.max(0, Math.min(want, max));
+    if (want > max) say(t("qtyMax", { n: max, name: pick(lang, p.nameZh, p.nameEn) }));
+    setCarts((all) => {
+      const rest = all[mode].filter((l) => l.key !== key);
+      const at = all[mode].findIndex((l) => l.key === key);
+      if (qty === 0) return { ...all, [mode]: rest };
+      const line = { key, productId: p.id, qty, options };
+      return { ...all, [mode]: at < 0 ? [...all[mode], line] : all[mode].map((l) => (l.key === key ? line : l)) };
+    });
+  };
+  const lineQty = (key: string) => cart.find((l) => l.key === key)?.qty ?? 0;
+  const unit = (l: { productId: number; options: Picked }) => {
     const p = byId.get(l.productId)!;
     return p.priceCents + l.options.reduce((sum, o) =>
       sum + (p.options.find((g) => g.id === o.groupId)?.choices.find((c) => c.id === o.choiceId)?.priceCents ?? 0), 0);
   };
-  const add = (p: MenuProduct, options: Line["options"]) => {
-    const key = p.id + ":" + options.map((o) => o.groupId + "=" + o.choiceId).sort().join(",");
-    setCart((c) => c.some((l) => l.key === key)
-      ? c.map((l) => (l.key === key ? { ...l, qty: l.qty + 1 } : l))
-      : [...c, { key, productId: p.id, qty: 1, options }]);
-  };
-  const bump = (key: string, d: number) => setCart((c) => c.map((l) => (l.key === key ? { ...l, qty: l.qty + d } : l)).filter((l) => l.qty > 0));
 
   const day = mode === "sameday" ? menu.today : date;
   const allSlots = fulfil === "pickup" ? s.pickupSlots : s.deliverySlots;
   const cap = fulfil === "pickup" ? s.pickupSlotCapacity : s.deliverySlotCapacity;
+  const slotFull = (x: string) => (menu.slotUsage[`${day}|${fulfil}|${x}`] ?? 0) >= cap;
   const slotOk = (x: string) => mode === "sameday"
-    ? (fulfil === "pickup" ? menu.sameday.pickupSlots : menu.sameday.deliverySlots).includes(x)
-    : (menu.slotUsage[`${day}|${fulfil}|${x}`] ?? 0) < cap;
-  const chosenSlot = allSlots.includes(slot) && slotOk(slot) ? slot : "";
+    ? (fulfil === "pickup" ? menu.sameday.pickupSlots : menu.sameday.deliverySlots).includes(x) : !slotFull(x);
+  // The earliest slot that can still be had is chosen unless the customer picks another.
+  const chosenSlot = allSlots.includes(slot) && slotOk(slot) ? slot : allSlots.find(slotOk) ?? "";
 
+  const count = cart.reduce((n, l) => n + l.qty, 0);
   const subtotal = cart.reduce((sum, l) => sum + unit(l) * l.qty, 0);
   const zone = fulfil === "delivery" ? findZone(s.zones, f.postcode) : undefined;
   const freeAt = s.freeDeliveryMinCents;
@@ -68,32 +168,72 @@ export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
   const belowMin = fulfil === "delivery" && subtotal < s.deliveryMinCents;
   const cashBlocked = fulfil === "delivery" && total > s.cashDeliveryCapCents;
   const payMethod = cashBlocked ? "online" : pay;
-  const ready = cart.length > 0 && chosenSlot && f.name.trim() && f.phone.trim() && !belowMin
-    && (fulfil === "pickup" || (f.address.trim() && zone));
 
-  const submit = () => start(async () => {
-    setError("");
-    const res = await submitOrder(menu.store.slug, {
-      channel: mode, batchId: mode === "preorder" ? menu.preorder?.batchId : undefined,
-      fulfil, fulfilDate: day, slot: chosenSlot,
-      items: cart.map((l) => ({ productId: l.productId, qty: l.qty, options: l.options })),
-      name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, note: f.note, payMethod, lang,
+  /** The first thing still missing, with the field to jump to. */
+  const missing = (): [Key, string] | null => {
+    if (!chosenSlot) return ["needSlot", "f-slot"];
+    if (!f.name.trim()) return ["needName", "f-name"];
+    if (f.phone.replace(/\D/g, "").length < 9) return ["needPhone", "f-phone"];
+    if (fulfil === "delivery") {
+      if (!f.address.trim()) return ["needAddress", "f-address"];
+      if (!zone) return [f.postcode.trim().length >= 5 ? "zoneNone" : "needPostcode", "f-postcode"];
+      if (belowMin) return ["needMin", "menu"];
+    }
+    return null;
+  };
+
+  const submit = () => {
+    const miss = missing();
+    if (miss) {
+      setError(t(miss[0], { amt: money(s.deliveryMinCents) }));
+      const el = document.getElementById(miss[1]);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (el instanceof HTMLInputElement) el.focus({ preventScroll: true });
+      return;
+    }
+    start(async () => {
+      setError("");
+      const res = await submitOrder(menu.store.slug, {
+        channel: mode, batchId: mode === "preorder" ? menu.preorder?.batchId : undefined,
+        fulfil, fulfilDate: day, slot: chosenSlot,
+        items: cart.map((l) => ({ productId: l.productId, qty: l.qty, options: l.options })),
+        name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, note: f.note, payMethod, lang,
+      });
+      if (res.ok) {
+        // The order exists now; an emptied cart keeps it from being placed twice.
+        try {
+          const { name, phone, address, postcode } = f;
+          localStorage.setItem(storeKey, JSON.stringify({ carts: { ...carts, [mode]: [] }, contact: { name, phone, address, postcode }, fulfil, pay } satisfies Saved));
+        } catch { /* nothing to clear */ }
+        window.location.href = res.url;
+      } else setError(errorText(lang, res.code));
     });
-    if (res.ok) window.location.href = res.url;
-    else setError(errorText(lang, res.code));
-  });
+  };
 
   const sdMsg = menu.sameday.state === "paused" ? t("sdPaused")
     : menu.sameday.state === "closed" ? t("sdClosed", { open: s.openTime, close: s.closeTime })
     : menu.sameday.state === "no_slots" ? t("sdNoSlots") : "";
   const input = (k: keyof typeof f, label: string, extra: Record<string, string> = {}) => (
     <label className="field"><span>{label}</span>
-      <input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} {...extra} />
+      <input id={"f-" + k} value={f[k]} onChange={(e) => { setF({ ...f, [k]: e.target.value }); setError(""); }} {...extra} />
     </label>
   );
+  const optionNames = (p: MenuProduct, options: Picked) => options.map((o) => {
+    const c = p.options.find((g) => g.id === o.groupId)?.choices.find((x) => x.id === o.choiceId);
+    return c ? pick(lang, c.nameZh, c.nameEn) : "";
+  }).filter(Boolean).join(", ");
+
+  const groups = [...new Set(products.map((p) => p.category))]
+    .sort((a, b) => (CATEGORY_ORDER.indexOf(a) + 99) % 99 - (CATEGORY_ORDER.indexOf(b) + 99) % 99)
+    .map((c) => ({ c, list: products.filter((p) => p.category === c) }));
+  const catName = (c: string) => (CATEGORY_ORDER.includes(c) ? t(("cat_" + c) as Key) : c);
+
+  const sheetOptions: Picked = sheet ? Object.entries(sheet.picked).flatMap(([groupId, ids]) => ids.map((choiceId) => ({ groupId, choiceId }))) : [];
+  const sheetKey = sheet ? lineKey(sheet.p.id, sheetOptions) : "";
+  const sheetMax = sheet ? maxFor(sheet.p, sheetKey) - lineQty(sheetKey) : 0;
 
   return (
-    <main className="wrap">
+    <main className="wrap" id="menu">
       <div className="modes">
         <button className="mode" aria-pressed={mode === "sameday"} onClick={() => setMode("sameday")}>
           <b>{t("today")}</b><span>{sdMsg || t("todaySub")}</span>
@@ -110,51 +250,62 @@ export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
       <p className="note" style={{ marginBottom: 12 }}>{pick(lang, s.noticeZh, s.noticeEn)}</p>
 
       <div className="checkout">
-        <section className="grid">
-          {products.map((p) => {
-            const n = inCart(p.id);
-            const out = p.left != null && p.left <= 0;
-            return (
-              <article className="card" key={p.id}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                {p.image ? <img src={p.image} alt="" loading="lazy" /> : <div className="ph" />}
-                <div className="b">
-                  <h3>{pick(lang, p.nameZh, p.nameEn)}</h3>
-                  <p className="note">{pick(lang, p.descZh, p.descEn)}</p>
-                  <div className="row">
-                    <span className="price">{money(p.priceCents)}</span>
-                    {out ? <span className="tag red">{t("soldOut")}</span>
-                      : p.left != null && p.left <= 10 && <span className="tag">{t("left", { n: p.left })}</span>}
-                    {!out && (
-                      <button className="btn sm sea" disabled={!canAdd(p)}
-                        onClick={() => (p.options.length ? (setPicked({}), setChoosing(p)) : add(p, []))}>
-                        {p.options.length ? t("choose") : t("add")}{n > 0 ? ` · ${n}` : ""}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+        <section>
+          {groups.map(({ c, list }) => (
+            <div key={c}>
+              {groups.length > 1 && <h2 className="cat">{catName(c)}</h2>}
+              <div className="grid">
+                {list.map((p) => {
+                  const plain = lineKey(p.id, []);
+                  const n = inCart(p.id);
+                  const out = p.left != null && p.left <= 0;
+                  const mustChoose = p.options.some((g) => g.required);
+                  const name = pick(lang, p.nameZh, p.nameEn);
+                  const openSheet = () => setSheet({ p, picked: {}, qty: 1 });
+                  return (
+                    <article className="card" key={p.id}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      {p.image ? <img src={p.image} alt="" loading="lazy" /> : <div className="ph" />}
+                      <div className="b">
+                        <h3>{name}</h3>
+                        <p className="note">{pick(lang, p.descZh, p.descEn)}</p>
+                        <div className="row">
+                          <span className="price">{money(p.priceCents)}</span>
+                          {out ? <span className="tag red">{t("soldOut")}</span>
+                            : p.left != null && p.left <= 10 && <span className="tag">{t("left", { n: p.left })}</span>}
+                          {!out && (mustChoose
+                            ? <button className="btn sm sea" disabled={!canOrder || maxFor(p, "") <= 0} onClick={openSheet}>{t("choose")}{n > 0 ? ` · ${n}` : ""}</button>
+                            : lineQty(plain) > 0
+                              ? <Stepper value={lineQty(plain)} max={maxFor(p, plain)} label={name} onChange={(q) => setQty(p, [], q)} />
+                              : <button className="btn sm sea" disabled={!canOrder || maxFor(p, plain) <= 0} onClick={() => setQty(p, [], 1)}>{t("add")}</button>)}
+                        </div>
+                        {!out && !mustChoose && p.options.length > 0 && (
+                          <button className="link" disabled={!canOrder || maxFor(p, "") - 0 <= 0} onClick={openSheet}>
+                            {t("withOptions")}{n > lineQty(plain) ? ` · ${t("countN", { n })}` : ""}
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </section>
 
         <section className="panel" id="checkout" style={{ marginTop: 0 }}>
-          <h2>{t("cart")}</h2>
+          <h2>{t("cart")}{count > 0 && <small> · {t("countN", { n: count })}</small>}</h2>
           {cart.length === 0 && <p className="note">{t("cartEmpty")}</p>}
           {cart.map((l) => {
             const p = byId.get(l.productId)!;
-            const names = l.options.map((o) => {
-              const c = p.options.find((g) => g.id === o.groupId)?.choices.find((x) => x.id === o.choiceId);
-              return c ? pick(lang, c.nameZh, c.nameEn) : "";
-            }).filter(Boolean).join(", ");
+            const names = optionNames(p, l.options);
+            const name = pick(lang, p.nameZh, p.nameEn);
             return (
               <div className="line" key={l.key}>
-                <div>{pick(lang, p.nameZh, p.nameEn)}{names && <div className="note">{names}</div>}</div>
-                <div className="qty">
-                  <button aria-label="-" onClick={() => bump(l.key, -1)}>−</button><span>{l.qty}</span>
-                  <button aria-label="+" disabled={!canAdd(p)} onClick={() => bump(l.key, 1)}>+</button>
-                </div>
-                <b>{money(unit(l) * l.qty)}</b>
+                <div>{name}{names && <div className="note">{names}</div>}<div className="note">{money(unit(l))}</div></div>
+                <Stepper value={l.qty} max={maxFor(p, l.key)} label={name} onChange={(q) => setQty(p, l.options, q)} />
+                <b className="amt">{money(unit(l) * l.qty)}</b>
+                <button className="x" aria-label={`${t("remove")} ${name}`} onClick={() => setQty(p, l.options, 0)}>×</button>
               </div>
             );
           })}
@@ -162,7 +313,7 @@ export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
           <div className="field"><span>{t("how")}</span>
             <div className="seg">
               {(["pickup", "delivery"] as const).map((x) => (
-                <button key={x} className="opt" aria-pressed={fulfil === x} onClick={() => setFulfil(x)}>{t(x)}</button>
+                <button key={x} className="opt" aria-pressed={fulfil === x} onClick={() => { setFulfil(x); setError(""); }}>{t(x)}</button>
               ))}
             </div>
           </div>
@@ -175,11 +326,11 @@ export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
               </div>
             </div>
           )}
-          <div className="field"><span>{t("slot")}{mode === "sameday" ? ` · ${fmtDate(lang, menu.today)}` : ""}</span>
+          <div className="field" id="f-slot"><span>{t("slot")}{mode === "sameday" ? ` · ${fmtDate(lang, menu.today)}` : ""}</span>
             <div className="seg wrapx">
               {allSlots.map((x) => (
-                <button key={x} className="opt" disabled={!slotOk(x)} aria-pressed={chosenSlot === x} onClick={() => setSlot(x)}>
-                  {x}{!slotOk(x) && <small>{t(mode === "sameday" && (menu.slotUsage[`${day}|${fulfil}|${x}`] ?? 0) < cap ? "slotLate" : "slotFull")}</small>}
+                <button key={x} className="opt" disabled={!slotOk(x)} aria-pressed={chosenSlot === x} onClick={() => { setSlot(x); setError(""); }}>
+                  {x}{!slotOk(x) && <small>{t(slotFull(x) ? "slotFull" : "slotLate")}</small>}
                 </button>
               ))}
             </div>
@@ -217,29 +368,33 @@ export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
             <div className="sum big"><span>{t("total")}</span><span>{money(total)}</span></div>
           </div>
           {error && <p className="err" role="alert" style={{ marginTop: 10 }}>{error}</p>}
-          <button className="btn pri block" style={{ marginTop: 12 }} disabled={!ready || pending} onClick={submit}>
+          <button className="btn pri block" style={{ marginTop: 12 }} disabled={cart.length === 0 || !canOrder || pending} onClick={submit}>
             {pending ? t("sending") : t(payMethod === "online" ? "placeOnline" : "placeCash", { amt: money(total) })}
           </button>
         </section>
       </div>
 
+      {flash && <div className="toast" role="status">{flash}</div>}
       {cart.length > 0 && (
-        <div className="bar"><a className="btn pri block" href="#checkout">{t("viewCart")} · {money(total)}</a></div>
+        <div className="bar"><a className="btn pri block" href="#checkout">{t("viewCart")} · {t("countN", { n: count })} · {money(total)}</a></div>
       )}
 
-      {choosing && (
-        <div className="sheet" onClick={() => setChoosing(null)}>
-          <div onClick={(e) => e.stopPropagation()}>
-            <h2>{pick(lang, choosing.nameZh, choosing.nameEn)}</h2>
-            {choosing.options.map((g) => (
+      {sheet && (
+        <div className="sheet" onClick={() => setSheet(null)}>
+          <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={pick(lang, sheet.p.nameZh, sheet.p.nameEn)}>
+            <div className="sheethead">
+              <h2>{pick(lang, sheet.p.nameZh, sheet.p.nameEn)}</h2>
+              <button className="x" aria-label={t("close")} onClick={() => setSheet(null)}>×</button>
+            </div>
+            {sheet.p.options.map((g) => (
               <div className="field" key={g.id}><span>{pick(lang, g.nameZh, g.nameEn)}</span>
                 <div className="seg wrapx">
                   {g.choices.map((c) => {
-                    const on = (picked[g.id] ?? []).includes(c.id);
+                    const cur = sheet.picked[g.id] ?? [];
+                    const on = cur.includes(c.id);
                     return (
-                      <button key={c.id} className="opt" aria-pressed={on} onClick={() => setPicked((pk) => {
-                        const cur = pk[g.id] ?? [];
-                        return { ...pk, [g.id]: on ? cur.filter((x) => x !== c.id) : g.multi ? [...cur, c.id] : [c.id] };
+                      <button key={c.id} className="opt" aria-pressed={on} onClick={() => setSheet({
+                        ...sheet, picked: { ...sheet.picked, [g.id]: on ? cur.filter((x) => x !== c.id) : g.multi ? [...cur, c.id] : [c.id] },
                       })}>
                         {pick(lang, c.nameZh, c.nameEn)}{c.priceCents > 0 && <small>+{money(c.priceCents)}</small>}
                       </button>
@@ -248,12 +403,22 @@ export default function Shop({ menu, lang }: { menu: Menu; lang: Lang }) {
                 </div>
               </div>
             ))}
+            <div className="field"><span>{t("qty")}</span>
+              <Stepper value={Math.min(sheet.qty, Math.max(sheetMax, 1))} min={1} max={sheetMax} label={t("qty")}
+                onChange={(q) => {
+                  if (q > sheetMax) say(t("qtyMax", { n: sheetMax + lineQty(sheetKey), name: pick(lang, sheet.p.nameZh, sheet.p.nameEn) }));
+                  setSheet({ ...sheet, qty: Math.max(1, Math.min(q, sheetMax)) });
+                }} />
+            </div>
             <button className="btn pri block" style={{ marginTop: 16 }}
-              disabled={choosing.options.some((g) => g.required && !(picked[g.id] ?? []).length)}
+              disabled={sheetMax <= 0 || sheet.p.options.some((g) => g.required && !(sheet.picked[g.id] ?? []).length)}
               onClick={() => {
-                add(choosing, Object.entries(picked).flatMap(([groupId, ids]) => ids.map((choiceId) => ({ groupId, choiceId }))));
-                setChoosing(null);
-              }}>{t("add")}</button>
+                const q = Math.min(sheet.qty, sheetMax);
+                setQty(sheet.p, sheetOptions, lineQty(sheetKey) + q);
+                setSheet(null);
+              }}>
+              {t("addN", { n: Math.min(sheet.qty, Math.max(sheetMax, 1)) })} · {money(unit({ productId: sheet.p.id, options: sheetOptions }) * Math.min(sheet.qty, Math.max(sheetMax, 1)))}
+            </button>
           </div>
         </div>
       )}
