@@ -28,6 +28,7 @@ export const SAMPLE_SETTINGS: StoreSettings = {
   noticeEn: "Sashimi is raw. Keep it chilled and eat it the same day.",
   whatsapp: "", // the store's own number, set in the back office
   heroImage: "/img/hero.jpg",
+  gallery: ["/img/arrival-1.jpg", "/img/arrival-2.jpg", "/img/arrival-3.jpg", "/img/arrival-4.jpg", "/img/arrival-5.jpg"],
 };
 
 function addDays(date: string, n: number): string {
