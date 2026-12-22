@@ -1,14 +1,14 @@
 import Link from "next/link";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
-import { batchItems, batches, orders, products, stores, type OrderStatus } from "@/db/schema";
+import { batchItems, batches, orders, products, staff, stores, type OrderStatus } from "@/db/schema";
 import { expireHolds, type Store } from "@/core/orders";
 import { dayClose, listOrders, OPEN_STATUSES, prepList } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { addDays, localParts, toLocalInput } from "@/core/time";
 import { fmtDate, fmtTime } from "@/i18n";
 import { requireStaff } from "../lib/session";
-import { actBatchClose, actBatchNew, actCashCount, actPause, actProduct, actQuota, actSettings, actStock, logout } from "./actions";
+import { actBatchClose, actBatchNew, actCashCount, actPause, actPin, actProduct, actQuota, actSettings, actStock, logout } from "./actions";
 import { ERR_ZH } from "./labels";
 import OrderCard from "./OrderCard";
 
@@ -65,6 +65,7 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机" } as const;
 
 async function Orders({ db, store, today, f }: { db: DB; store: Store; today: string; f: string }) {
   const filters: Record<string, { label: string; q: Parameters<typeof listOrders>[2] }> = {
@@ -164,6 +165,8 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
   const list = await db.select().from(products).where(eq(products.storeId, store.id)).orderBy(asc(products.sort), asc(products.id));
   const open = await db.select().from(batches).where(and(eq(batches.storeId, store.id), eq(batches.status, "open"))).orderBy(desc(batches.id));
   const items = open.length ? await db.select().from(batchItems).where(inArray(batchItems.batchId, open.map((b) => b.id))) : [];
+  const people = owner ? await db.select({ id: staff.id, name: staff.name, role: staff.role }).from(staff)
+    .where(and(eq(staff.storeId, store.id), eq(staff.active, true))).orderBy(asc(staff.id)) : [];
   const back = <input type="hidden" name="back" value="/admin?tab=settings" />;
   const rm = (c: number | null) => (c == null ? "" : String(c / 100));
   return (
@@ -248,6 +251,15 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
           <label style={{ gridColumn: "1/-1" }}>菜单上方的提示（英文）<input name="noticeEn" defaultValue={s.noticeEn} /></label>
           <button className="btn sea">保存规则</button>
         </form>
+
+        <h2 style={{ marginTop: 28 }}>登录密码</h2>
+        <p className="note">每个人一个密码，6 到 8 位数字。改完后，那个人下次登录就用新密码。</p>
+        {people.map((m) => (
+          <form action={actPin} className="rowform" key={m.id} style={{ marginTop: 8 }}>{back}<input type="hidden" name="staffId" value={m.id} />
+            <label>{m.name}（{ROLE_ZH[m.role]}）的新密码<input name="pin" type="password" inputMode="numeric" pattern="\d{6,8}" autoComplete="new-password" required /></label>
+            <button className="btn sm">改密码</button>
+          </form>
+        ))}
       </>}
     </>
   );

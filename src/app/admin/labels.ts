@@ -19,5 +19,7 @@ export const ERR_ZH: Record<string, string> = {
   refund_failed: "收款公司没有接受这笔退款，没有退成，请稍后再试。",
   bad_settings: "设置里有格式不对的地方，没有保存。时间写成 10:00，时段写成 11:00-13:00。",
   bad_product: "商品信息不对，没有保存。",
+  bad_pin: "新密码要 6 到 8 位数字，没有保存。",
+  pin_taken: "这个密码已经有人在用，请换一个。",
   bad_batch: "批次信息不对，没有保存。日期写成 2026-12-24。",
 };

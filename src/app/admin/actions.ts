@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { auditLog, batchItems, batches, products, staff, stores, type OrderStatus } from "@/db/schema";
-import { verifyPin, type Session } from "@/core/auth";
+import { hashPin, verifyPin, type Session } from "@/core/auth";
 import { advanceOrder, cancelOrder, confirmCashOrder, refundOrder, type RefundMode } from "@/core/orders";
 import { recordCashCount } from "@/core/reports";
 import { zonedToUtc } from "@/core/time";
@@ -210,5 +210,20 @@ export async function actBatchNew(formData: FormData) {
       if (items.length) await db.insert(batchItems).values(items.map((i) => ({ batchId: b.id, productId: i.productId, quota: i.quota })));
     }
     await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "batch_opened", detail: { batchId: b.id } });
+  });
+}
+
+/** The owner sets a new sign-in PIN for themselves or another staff member. */
+export async function actPin(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const pin = str(formData, "pin");
+    if (!/^\d{6,8}$/.test(pin)) throw new OrderError("bad_pin");
+    const all = await db.select().from(staff).where(eq(staff.storeId, s.storeId));
+    const target = all.find((x) => x.id === num(formData, "staffId"));
+    if (!target) throw new OrderError("bad_pin");
+    // Sign-in is by PIN alone, so two people cannot share one.
+    if (all.some((x) => x.id !== target.id && verifyPin(pin, x.pinHash))) throw new OrderError("pin_taken");
+    await db.update(staff).set({ pinHash: hashPin(pin) }).where(eq(staff.id, target.id));
+    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "pin_changed", detail: { staffId: target.id } });
   });
 }

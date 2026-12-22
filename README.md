@@ -26,7 +26,9 @@ time slots, zones and photos are placeholders.
 | Staff back office | `/admin` | PIN `1234` (owner) |
 | Driver | `/driver` | PIN `5678` |
 
-Change the sample PINs before any real use.
+The sample PINs are for a private machine only. The owner changes PINs under
+设置 → 登录密码; a site reachable from the internet must start with
+`SEED_OWNER_PIN` and `SEED_DRIVER_PIN` set instead.
 
 ```bash
 npm test           # order, payment, stock and report rules against an in-memory database
@@ -41,6 +43,8 @@ npm run build
 | `DATABASE_URL` | Postgres connection string. Unset: embedded database in `.data/`, with sample data. |
 | `SESSION_SECRET` | Signs staff sessions. Required when `DATABASE_URL` is set. |
 | `PAYMENT_PROVIDER` | Defaults to `mock` (test mode). |
+| `SEED_OWNER_PIN`, `SEED_DRIVER_PIN` | PINs given to the sample owner and driver when the sample store is first created. Set both on anything reachable from the internet. |
+| `ALLOWED_ORIGINS` | Comma-separated hosts of a reverse proxy or tunnel in front of the site. Set before `npm run build`. |
 | `MOCK_PAYMENT_SECRET` | Signs test-mode payment notifications. |
 
 Migrations in `drizzle/` are applied on start. After changing
@@ -82,7 +86,7 @@ tests           vitest
 - A real payment company (waiting on the choice of provider).
 - Dine-in and counter ordering, receipt printing.
 - Delivery photo upload, courier (Lalamove) booking, automatic WhatsApp messages.
-- Editing an order's items after it is placed, product photo upload, staff and
-  PIN management pages, product option editing (options are set in sample data).
+- Editing an order's items after it is placed, product photo upload, adding and
+  removing staff, product option editing (options are set in sample data).
 - Sign-in throttling is per server process and there is no rate limit on
   placing orders.

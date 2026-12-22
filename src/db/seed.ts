@@ -40,7 +40,8 @@ function addDays(date: string, n: number): string {
 /**
  * Sample data so the app can be tried with no setup. Names, prices, limits,
  * slots and zones are placeholders to be replaced before opening.
- * Sample staff PINs: owner 1234, driver 5678.
+ * Sample staff PINs: owner 1234, driver 5678, unless SEED_OWNER_PIN and
+ * SEED_DRIVER_PIN are set. Anything reachable from the internet must set them.
  */
 export async function seedIfEmpty(db: DB, now = new Date()) {
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(stores);
@@ -72,7 +73,7 @@ export async function seedIfEmpty(db: DB, now = new Date()) {
   const quota = [30, 20, 15, 10, 12, 16, 40];
   await db.insert(batchItems).values(rows.map((p, i) => ({ batchId: batch.id, productId: p.id, quota: quota[i] })));
   await db.insert(staff).values([
-    { storeId: sid, name: "owner", role: "owner", pinHash: hashPin("1234") },
-    { storeId: sid, name: "driver", role: "driver", pinHash: hashPin("5678") },
+    { storeId: sid, name: "owner", role: "owner", pinHash: hashPin(process.env.SEED_OWNER_PIN || "1234") },
+    { storeId: sid, name: "driver", role: "driver", pinHash: hashPin(process.env.SEED_DRIVER_PIN || "5678") },
   ]);
 }
