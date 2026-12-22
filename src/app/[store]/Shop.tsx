@@ -4,6 +4,7 @@ import type { Menu, MenuProduct } from "@/core/catalog";
 import type { Lang, Zone } from "@/core/types";
 import { formatMoney } from "@/core/money";
 import { errorText, fmtDate, fmtDateTime, pick, tr, type Key } from "@/i18n";
+import AddressPicker, { type MapsConfig } from "../lib/AddressPicker";
 import { submitOrder } from "./actions";
 
 type Mode = "sameday" | "preorder";
@@ -12,7 +13,7 @@ interface Line { key: string; productId: number; qty: number; options: Picked }
 export interface Again { channel: Mode; lines: { productId: number; qty: number; options: Picked }[] }
 interface Saved {
   carts: Record<Mode, Line[]>;
-  contact: { name: string; phone: string; address: string; postcode: string };
+  contact: { name: string; phone: string; address: string; postcode: string; addressDetail?: string; lat?: number | null; lng?: number | null; placeId?: string };
   fulfil: "pickup" | "delivery";
   pay: "online" | "cash";
 }
@@ -66,7 +67,7 @@ const noop = () => () => {};
  * The saved cart lives in the browser, so the first paint (which must match
  * the server) starts empty and the real shop mounts once the page is live.
  */
-export default function Shop(props: { menu: Menu; lang: Lang; again: Again | null }) {
+export default function Shop(props: { menu: Menu; lang: Lang; again: Again | null; maps: MapsConfig | null }) {
   const live = useSyncExternalStore(noop, () => true, () => false);
   const storeKey = `kaisen:${props.menu.store.slug}`;
   return live
@@ -74,7 +75,7 @@ export default function Shop(props: { menu: Menu; lang: Lang; again: Again | nul
     : <ShopInner key="first" {...props} storeKey={storeKey} saved={{}} live={false} />;
 }
 
-function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; lang: Lang; again: Again | null; storeKey: string; saved: Partial<Saved>; live: boolean }) {
+function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: Menu; lang: Lang; again: Again | null; maps: MapsConfig | null; storeKey: string; saved: Partial<Saved>; live: boolean }) {
   const t = tr(lang);
   const s = menu.store.settings;
   const money = (c: number) => formatMoney(c, s.currency);
@@ -96,7 +97,14 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
   const [fulfil, setFulfil] = useState<"pickup" | "delivery">(saved.fulfil ?? "pickup");
   const [date, setDate] = useState(menu.preorder?.fulfilDates[0] ?? "");
   const [slot, setSlot] = useState("");
-  const [f, setF] = useState({ name: "", phone: "", address: "", postcode: "", ...saved.contact, note: "" });
+  const [f, setF] = useState({
+    name: saved.contact?.name ?? "", phone: saved.contact?.phone ?? "", address: saved.contact?.address ?? "",
+    postcode: saved.contact?.postcode ?? "", addressDetail: saved.contact?.addressDetail ?? "", note: "",
+  });
+  const [geo, setGeo] = useState<{ lat: number | null; lng: number | null; placeId: string }>({
+    lat: saved.contact?.lat ?? null, lng: saved.contact?.lng ?? null, placeId: saved.contact?.placeId ?? "",
+  });
+  const contact = useMemo(() => ({ name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, addressDetail: f.addressDetail, ...geo }), [f, geo]);
   const [pay, setPay] = useState<"online" | "cash">(saved.pay ?? "online");
   const [error, setError] = useState("");
   const [flash, setFlash] = useState("");
@@ -109,13 +117,22 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
     if (!live) return;
     if (!saved.carts && !again && carts.sameday.length + carts.preorder.length === 0 && !f.name && !f.phone) return;
     try {
-      const { name, phone, address, postcode } = f;
-      localStorage.setItem(storeKey, JSON.stringify({ carts, contact: { name, phone, address, postcode }, fulfil, pay } satisfies Saved));
+      localStorage.setItem(storeKey, JSON.stringify({ carts, contact, fulfil, pay } satisfies Saved));
     } catch { /* private mode: the order still works, it is just not remembered */ }
-  }, [carts, f, fulfil, pay, storeKey, saved.carts, again, live]);
+  }, [carts, contact, f.name, f.phone, fulfil, pay, storeKey, saved.carts, again, live]);
   useEffect(() => {
     if (live && again) history.replaceState(null, "", location.pathname + (lang === "en" ? "?lang=en" : ""));
   }, [again, lang, live]);
+
+  // The floating "go to cart" bar is only a shortcut from the menu; once the cart is on screen it would cover the form.
+  const [atCart, setAtCart] = useState(false);
+  useEffect(() => {
+    const el = document.getElementById("checkout");
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([e]) => setAtCart(e.isIntersecting), { rootMargin: "0px 0px -25% 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   const products = useMemo(() => (mode === "sameday" ? menu.sameday.products : menu.preorder?.products ?? []), [mode, menu]);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
@@ -197,13 +214,13 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
         channel: mode, batchId: mode === "preorder" ? menu.preorder?.batchId : undefined,
         fulfil, fulfilDate: day, slot: chosenSlot,
         items: cart.map((l) => ({ productId: l.productId, qty: l.qty, options: l.options })),
-        name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, note: f.note, payMethod, lang,
+        name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, addressDetail: f.addressDetail,
+        lat: geo.lat, lng: geo.lng, placeId: geo.placeId || null, note: f.note, payMethod, lang,
       });
       if (res.ok) {
         // The order exists now; an emptied cart keeps it from being placed twice.
         try {
-          const { name, phone, address, postcode } = f;
-          localStorage.setItem(storeKey, JSON.stringify({ carts: { ...carts, [mode]: [] }, contact: { name, phone, address, postcode }, fulfil, pay } satisfies Saved));
+          localStorage.setItem(storeKey, JSON.stringify({ carts: { ...carts, [mode]: [] }, contact, fulfil, pay } satisfies Saved));
         } catch { /* nothing to clear */ }
         window.location.href = res.url;
       } else setError(errorText(lang, res.code));
@@ -249,7 +266,8 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
       {mode === "preorder" && !menu.preorder && <p className="banner">{t("noBatch")}</p>}
       <p className="note" style={{ marginBottom: 12 }}>{pick(lang, s.noticeZh, s.noticeEn)}</p>
 
-      <div className="checkout">
+      {/* Until the saved cart is read the page is a stand-in; taps on it would be lost. */}
+      <div className="checkout" inert={!live}>
         <section>
           {groups.map(({ c, list }) => (
             <div key={c}>
@@ -294,7 +312,7 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
         </section>
 
         <section className="panel" id="checkout" style={{ marginTop: 0 }}>
-          <h2>{t("cart")}{count > 0 && <small> · {t("countN", { n: count })}</small>}</h2>
+          <h2>{t("cart")}{count > 0 && <small> · {t(count === 1 && lang === "en" ? "count1" : "countN", { n: count })}</small>}</h2>
           {cart.length === 0 && <p className="note">{t("cartEmpty")}</p>}
           {cart.map((l) => {
             const p = byId.get(l.productId)!;
@@ -339,7 +357,22 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
           {input("phone", t("phone"), { type: "tel", inputMode: "tel", autoComplete: "tel", placeholder: "012 345 6789" })}
           {fulfil === "delivery" && (
             <>
-              {input("address", t("address"), { autoComplete: "street-address" })}
+              <AddressPicker
+                id="f-address" maps={maps} lang={lang} value={{ address: f.address, postcode: f.postcode, ...geo }}
+                onChange={(patch) => {
+                  const { lat, lng, placeId, ...text } = patch;
+                  if (Object.keys(text).length) setF((cur) => ({ ...cur, ...text }));
+                  if (lat !== undefined || lng !== undefined || placeId !== undefined) {
+                    setGeo((cur) => ({ lat: lat !== undefined ? lat : cur.lat, lng: lng !== undefined ? lng : cur.lng, placeId: placeId !== undefined ? placeId : cur.placeId }));
+                  }
+                  setError("");
+                }}
+                texts={{
+                  label: t("address"), placeholder: t("addrPlaceholder"), myLocation: t("addrHere"), locating: t("addrLocating"),
+                  locateFail: t("addrLocateFail"), located: t("addrLocated"), pickHint: t("addrPickHint"),
+                }}
+              />
+              {input("addressDetail", t("addrDetail"), { placeholder: t("addrDetailPh"), autoComplete: "address-line2", maxLength: "200" })}
               {input("postcode", t("postcode"), { inputMode: "numeric", autoComplete: "postal-code", maxLength: "5" })}
               {f.postcode.trim().length >= 5 && (zone
                 ? <p className="note">{t("zoneIs", { zone: pick(lang, zone.nameZh, zone.nameEn) })}</p>
@@ -375,8 +408,8 @@ function ShopInner({ menu, lang, again, storeKey, saved, live }: { menu: Menu; l
       </div>
 
       {flash && <div className="toast" role="status">{flash}</div>}
-      {cart.length > 0 && (
-        <div className="bar"><a className="btn pri block" href="#checkout">{t("viewCart")} · {t("countN", { n: count })} · {money(total)}</a></div>
+      {cart.length > 0 && !atCart && (
+        <div className="bar"><a className="btn pri block" href="#checkout">{t("viewCart")} · {t(count === 1 && lang === "en" ? "count1" : "countN", { n: count })} · {money(total)}</a></div>
       )}
 
       {sheet && (

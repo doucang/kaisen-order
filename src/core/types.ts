@@ -33,6 +33,8 @@ export interface StoreSettings {
   whatsapp: string; // store contact number, digits only with country code
   // Storefront pictures shown above the menu
   heroImage?: string;
+  /** Roughly where the store is; address search prefers places near it. */
+  mapCenter?: { lat: number; lng: number };
   gallery?: string[];
 }
 

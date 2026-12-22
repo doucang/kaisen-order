@@ -15,6 +15,7 @@ import { CATEGORY_ZH, ERR_ZH } from "./labels";
 import OrderCard from "./OrderCard";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "店里后台" };
 
 const TABS = [["orders", "订单"], ["prep", "备货单"], ["cash", "对账"], ["settings", "设置"]] as const;
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";

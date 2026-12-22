@@ -10,6 +10,10 @@ const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "").split(",").map((x) =>
 const nextConfig: NextConfig = {
   serverExternalPackages: ["@electric-sql/pglite", "pg"],
   experimental: { serverActions: { allowedOrigins } },
+  // Photos change rarely: let phones keep them for a day and refresh them in the background after that.
+  async headers() {
+    return [{ source: "/img/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=2592000" }] }];
+  },
 };
 
 export default nextConfig;

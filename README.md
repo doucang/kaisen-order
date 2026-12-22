@@ -46,6 +46,8 @@ npm run build
 | `SEED_OWNER_PIN`, `SEED_DRIVER_PIN` | PINs given to the sample owner and driver when the sample store is first created. Set both on anything reachable from the internet. |
 | `ALLOWED_ORIGINS` | Comma-separated hosts of a reverse proxy or tunnel in front of the site. Set before `npm run build`. |
 | `MOCK_PAYMENT_SECRET` | Signs test-mode payment notifications. |
+| `GOOGLE_MAPS_BROWSER_KEY` | Optional. Turns the delivery address into a Google address search with a map pin. Read at request time, so a restart is enough. Restrict the key on Google's side to this site's addresses and to Maps JavaScript API, Places API (New) and Geocoding API. Unset: the address is typed by hand. |
+| `GOOGLE_MAPS_MAP_ID` | Optional map style id for the pin map. Unset: Google's demo map id. |
 
 Migrations in `drizzle/` are applied on start. After changing
 `src/db/schema.ts`, run `npm run db:generate`.

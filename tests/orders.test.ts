@@ -185,6 +185,16 @@ describe("order codes and roles", () => {
 });
 
 describe("delivery", () => {
+  it("keeps the map pin and unit note of a delivery, and none for a pickup", async () => {
+    const pin = { address: "Sample Residences, Jalan Sample", postcode: "55100", addressDetail: " B-12-3 ", lat: 3.1488, lng: 101.7133, placeId: "place-1" };
+    const sent = await placeOrder(db, "kaisen", pre({ fulfil: "delivery", slot: "11:00-13:00", ...pin }), NOW);
+    expect([sent.order.lat, sent.order.lng, sent.order.placeId, sent.order.addressDetail]).toEqual([3.1488, 101.7133, "place-1", "B-12-3"]);
+    const typed = await placeOrder(db, "kaisen", pre({ fulfil: "delivery", slot: "11:00-13:00", address: "1 Jalan Sample", postcode: "55100", lat: null, lng: null }), NOW);
+    expect([typed.order.lat, typed.order.lng, typed.order.placeId]).toEqual([null, null, null]);
+    const pickup = await placeOrder(db, "kaisen", pre({ ...pin }), NOW);
+    expect([pickup.order.lat, pickup.order.placeId, pickup.order.addressDetail]).toEqual([null, null, ""]);
+  });
+
   it("charges by postcode zone, enforces the minimum and waives the fee over the threshold", async () => {
     const d = { fulfil: "delivery" as const, slot: "11:00-13:00", address: "1 Jalan Sample" };
     const near = await placeOrder(db, "kaisen", pre({ ...d, postcode: "55100" }), NOW);

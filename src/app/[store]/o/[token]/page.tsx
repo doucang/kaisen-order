@@ -48,7 +48,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
         <div className="panel">
           <div className="sum"><span>{t(o.fulfil === "delivery" ? "delivery" : "pickup")}</span><b>{fmtDate(lang, o.fulfilDate)} · {o.slot}</b></div>
           <div className="sum"><span>{t("name")}</span><span>{o.customerName} · +{o.customerPhone}</span></div>
-          {o.fulfil === "delivery" && <div className="sum"><span>{t("address")}</span><span style={{ textAlign: "right" }}>{o.address} {o.postcode}</span></div>}
+          {o.fulfil === "delivery" && <div className="sum"><span>{t("address")}</span><span style={{ textAlign: "right" }}>{o.addressDetail && <>{o.addressDetail}<br /></>}{o.address}{o.address.includes(o.postcode) ? "" : ` ${o.postcode}`}</span></div>}
           {o.note && <div className="sum"><span>{t("note")}</span><span>{o.note}</span></div>}
         </div>
         <div className="panel">

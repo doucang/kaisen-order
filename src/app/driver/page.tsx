@@ -12,6 +12,7 @@ import OrderCard from "../admin/OrderCard";
 import Live from "../lib/Live";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "配送" };
 
 export default async function Driver({ searchParams }: PageProps<"/driver">) {
   const session = await requireStaff(["driver", "owner", "staff"]);

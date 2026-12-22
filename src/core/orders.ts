@@ -32,6 +32,11 @@ export interface PlaceOrderInput {
   phone: string;
   address?: string;
   postcode?: string;
+  addressDetail?: string;
+  /** The customer's map pin, when the address was picked on a map. */
+  lat?: number | null;
+  lng?: number | null;
+  placeId?: string | null;
   note?: string;
   payMethod: "online" | "cash";
   lang?: Lang;
@@ -217,6 +222,8 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
       .onConflictDoUpdate({ target: [customers.storeId, customers.phone], set: { name } }).returning();
 
     const online = input.payMethod === "online";
+    const delivery = input.fulfil === "delivery";
+    const pinned = delivery && Number.isFinite(input.lat) && Number.isFinite(input.lng);
     const [created] = await tx.insert(orders).values({
       storeId: store.id, code: await nextCode(tx, store.id), token: crypto.randomBytes(16).toString("hex"),
       channel: input.channel, batchId: input.channel === "preorder" ? input.batchId! : null,
@@ -224,6 +231,8 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
       payTiming: "prepay", payMethod: input.payMethod,
       customerId: customer.id, customerName: name, customerPhone: phone,
       address: input.address?.trim() ?? "", postcode: input.postcode?.trim() ?? "", zoneId: zone?.id ?? null,
+      addressDetail: delivery ? (input.addressDetail ?? "").trim().slice(0, 200) : "",
+      lat: pinned ? input.lat! : null, lng: pinned ? input.lng! : null, placeId: pinned ? input.placeId?.slice(0, 300) || null : null,
       note: (input.note ?? "").trim().slice(0, 500), lang: input.lang ?? "zh",
       subtotalCents, deliveryFeeCents, totalCents,
       status: online ? "pending_payment" : "pending_confirm",

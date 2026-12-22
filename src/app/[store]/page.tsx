@@ -11,6 +11,9 @@ import Shop, { type Again } from "./Shop";
 
 export const dynamic = "force-dynamic";
 
+/** Kuala Lumpur city centre, used until a store sets its own position. */
+const KL = { lat: 3.139, lng: 101.6869 };
+
 export default async function StorePage({ params, searchParams }: PageProps<"/[store]">) {
   const { store: slug } = await params;
   const sp = await searchParams;
@@ -38,6 +41,9 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
       }),
     };
   }
+  // A browser key, restricted by website on Google's side. Without one the address is typed by hand.
+  const mapsKey = process.env.GOOGLE_MAPS_BROWSER_KEY?.trim();
+  const maps = mapsKey ? { key: mapsKey, mapId: process.env.GOOGLE_MAPS_MAP_ID?.trim() ?? "", center: store.settings.mapCenter ?? KL } : null;
   const t = tr(lang);
   return (
     <>
@@ -57,7 +63,7 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
           {store.settings.gallery!.map((src) => <img key={src} src={src} alt="" loading="lazy" />)}
         </div>
       )}
-      <Shop menu={menu} lang={lang} again={again} />
+      <Shop menu={menu} lang={lang} again={again} maps={maps} />
       <Link className="staff" href="/admin/login" prefetch={false}>{t("staffLogin")}</Link>
     </>
   );

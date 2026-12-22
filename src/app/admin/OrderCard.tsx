@@ -14,7 +14,11 @@ export default function OrderCard({ o, back, currency, driver = false }: { o: Or
       <button className={`btn block ${pri ? "pri" : ""}`}>{label}</button></form>
   );
   const done = owed > 0 ? advance("completed", `收到现金 ${money(owed)}，完成`, { cash: true }) : advance("completed", o.fulfil === "delivery" ? "已送达" : "客人已取");
-  const maps = encodeURIComponent(`${o.address} ${o.postcode}`);
+  // A pinned order navigates to the pin; a typed address can only be searched as text.
+  const pinned = o.lat != null && o.lng != null;
+  const text = encodeURIComponent(`${o.address} ${o.postcode}`);
+  const waze = pinned ? `https://waze.com/ul?ll=${o.lat},${o.lng}&navigate=yes` : `https://waze.com/ul?q=${text}&navigate=yes`;
+  const gmaps = pinned ? `https://www.google.com/maps/dir/?api=1&destination=${o.lat},${o.lng}` : `https://www.google.com/maps/dir/?api=1&destination=${text}`;
   return (
     <article className={`ocard ${o.status === "pending_confirm" || o.status === "refund_due" ? "alert" : ""}`}>
       <header>
@@ -24,7 +28,10 @@ export default function OrderCard({ o, back, currency, driver = false }: { o: Or
       </header>
       <div><b>{o.fulfil === "delivery" ? "配送" : "自取"}</b> · {fmtDate("zh", o.fulfilDate)} · {o.slot}</div>
       <div>{o.customerName} · +{o.customerPhone}{o.noShowCount > 0 && <span className="tag red" style={{ marginLeft: 6 }}>没来过 {o.noShowCount} 次</span>}</div>
-      {o.fulfil === "delivery" && <div className="note">{o.address} {o.postcode}</div>}
+      {o.fulfil === "delivery" && <>
+        {o.addressDetail && <div><b>{o.addressDetail}</b></div>}
+        <div className="note">{o.address}{o.address.includes(o.postcode) ? "" : ` ${o.postcode}`} {pinned ? <span className="tag ok">地图已定位</span> : <span className="tag">手填地址</span>}</div>
+      </>}
       <div style={{ marginTop: 6 }}>
         {o.items.map((i) => (
           <div key={i.id}>{i.nameZh} × <b>{i.qty}</b>{i.options.length > 0 && <span className="note">（{i.options.map((c) => c.nameZh).join("、")}）</span>}</div>
@@ -40,8 +47,8 @@ export default function OrderCard({ o, back, currency, driver = false }: { o: Or
         <a className="btn sm" href={`tel:+${o.customerPhone}`}>打电话</a>
         <a className="btn sm" href={`https://wa.me/${o.customerPhone}`}>WhatsApp</a>
         {o.fulfil === "delivery" && <>
-          <a className="btn sm" href={`https://waze.com/ul?q=${maps}&navigate=yes`}>Waze</a>
-          <a className="btn sm" href={`https://www.google.com/maps/dir/?api=1&destination=${maps}`}>Google 地图</a>
+          <a className="btn sm" href={waze}>Waze</a>
+          <a className="btn sm" href={gmaps}>Google 地图</a>
         </>}
       </div>
       <div className="acts">

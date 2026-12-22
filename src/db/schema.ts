@@ -1,5 +1,5 @@
 import {
-  pgTable, serial, integer, text, boolean, timestamp, jsonb, uniqueIndex, index,
+  pgTable, serial, integer, text, boolean, timestamp, jsonb, uniqueIndex, index, doublePrecision,
 } from "drizzle-orm/pg-core";
 import type { StoreSettings, OptionGroup, ChosenOption } from "@/core/types";
 
@@ -90,6 +90,12 @@ export const orders = pgTable("orders", {
   customerPhone: text("customer_phone").notNull(),
   address: text("address").notNull().default(""),
   postcode: text("postcode").notNull().default(""),
+  /** Unit, floor, gate note: what a map pin cannot say. */
+  addressDetail: text("address_detail").notNull().default(""),
+  /** Where the customer put the pin; the driver navigates here. Null when the address was typed by hand. */
+  lat: doublePrecision("lat"),
+  lng: doublePrecision("lng"),
+  placeId: text("place_id"),
   zoneId: text("zone_id"),
   note: text("note").notNull().default(""),
   lang: text("lang").$type<"zh" | "en">().notNull().default("zh"),
