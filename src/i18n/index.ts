@@ -2,6 +2,8 @@ import type { Lang } from "@/core/types";
 
 const D = {
   testMode: { zh: "测试模式：付款是模拟的，不会真的扣钱。", en: "Test mode: payments are simulated and no money is taken." },
+  heroSub: { zh: "日本直送鲜鱼，当天现切，自取或配送", en: "Fish flown in from Japan, cut to order, for pickup or delivery" },
+  galleryLabel: { zh: "到货实拍", en: "Photos of recent arrivals" },
   today: { zh: "今天就要", en: "Today" },
   todaySub: { zh: "现有的货，今天自取或配送", en: "From what we have in today, for pickup or delivery" },
   preorder: { zh: "预订本批到货", en: "Pre-order this arrival" },

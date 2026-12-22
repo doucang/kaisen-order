@@ -26,6 +26,17 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
         <b>{pick(lang, store.nameZh, store.nameEn)}</b>
         <a href={lang === "zh" ? `/${slug}?lang=en` : `/${slug}`}>{lang === "zh" ? "English" : "中文"}</a>
       </div>
+      {store.settings.heroImage && (
+        <header className="hero" style={{ backgroundImage: `url(${store.settings.heroImage})` }}>
+          <div><h1>{pick(lang, store.nameZh, store.nameEn)}</h1><p>{t("heroSub")}</p></div>
+        </header>
+      )}
+      {(store.settings.gallery?.length ?? 0) > 0 && (
+        <div className="strip" aria-label={t("galleryLabel")}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {store.settings.gallery!.map((src) => <img key={src} src={src} alt="" loading="lazy" />)}
+        </div>
+      )}
       <Shop menu={menu} lang={lang} />
     </>
   );

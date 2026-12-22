@@ -31,6 +31,9 @@ export interface StoreSettings {
   noticeZh: string;
   noticeEn: string;
   whatsapp: string; // store contact number, digits only with country code
+  // Storefront pictures shown above the menu
+  heroImage?: string;
+  gallery?: string[];
 }
 
 export interface OptionChoice { id: string; nameZh: string; nameEn: string; priceCents: number }

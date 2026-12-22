@@ -86,3 +86,8 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .banner{padding:10px 12px;border-radius:10px;background:var(--red);color:#fff;margin:10px 0;font-weight:700}
 @media(min-width:800px){.checkout{display:grid;grid-template-columns:1fr 380px;gap:24px;align-items:start}}
 @media(max-width:560px){.grid{grid-template-columns:1fr;gap:10px}.card{flex-direction:row}.card img,.card .ph{width:108px;aspect-ratio:auto;flex:none;align-self:stretch;min-height:108px}.card .b{padding:10px}.modes{gap:8px}.mode{padding:10px}}
+.hero{min-height:clamp(180px,34vw,340px);background:var(--sea) center/cover;display:flex;align-items:flex-end;color:#fff}
+.hero>div{width:100%;padding:40px max(4vw,14px) 14px;background:linear-gradient(#0000,#000b)}
+.hero p{margin-top:4px;font-size:15px}
+.strip{display:flex;gap:8px;overflow-x:auto;padding:10px max(4vw,14px) 0;scroll-snap-type:x proximity}
+.strip img{flex:none;width:min(42vw,220px);aspect-ratio:4/3;object-fit:cover;border-radius:10px;scroll-snap-align:start}

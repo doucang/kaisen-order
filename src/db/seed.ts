@@ -27,6 +27,7 @@ export const SAMPLE_SETTINGS: StoreSettings = {
   noticeZh: "刺身为生食，收到后请立即冷藏，并在当天食用。",
   noticeEn: "Sashimi is raw. Keep it chilled and eat it the same day.",
   whatsapp: "", // the store's own number, set in the back office
+  heroImage: "/img/hero.jpg",
 };
 
 function addDays(date: string, n: number): string {
