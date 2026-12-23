@@ -28,6 +28,7 @@ export const ERR_ZH: Record<string, string> = {
   bad_pin: "新密码要 6 到 8 位数字，没有保存。",
   pin_taken: "这个密码已经有人在用，请换一个。",
   no_pin: "这张单没有地图定位，叫不了车。请联系客人要定位，或用“不经 Lalamove 处理”。",
+  not_today: "这张单的送货日不是今天，没有叫车。真要今天送，请在订单上按“叫车”，它会先问你一次。",
   courier_active: "这张单已经叫了车，不用再叫。",
   courier_no_credit: "Lalamove 钱包余额不够，没有叫成。请先充值再叫车。",
   courier_cannot_cancel: "司机接单已经超过 5 分钟，Lalamove 不让取消了。要取消请直接联系 Lalamove 客服。",

@@ -6,6 +6,7 @@ import { getCourier } from "@/delivery";
 import type { CourierProvider, CourierState, CourierStatus } from "@/delivery/provider";
 import { courierProblem, deliveryConf, quoteDelivery } from "./courier";
 import { advanceOrder, audit, cancelOrder, chargedCents, loadForStaff, setStatus } from "./orders";
+import { localParts } from "./time";
 import { OrderError } from "./types";
 
 export type Delivery = typeof deliveries.$inferSelect;
@@ -27,7 +28,7 @@ export async function currentDelivery(db: DB, orderId: number): Promise<Delivery
  */
 export async function bookCourier(
   db: DB, storeId: number, orderId: number, staffId: number,
-  opts: { serviceType?: string } = {}, courier: CourierProvider = getCourier(),
+  opts: { serviceType?: string; early?: boolean; now?: Date } = {}, courier: CourierProvider = getCourier(),
 ): Promise<Delivery> {
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId));
   const conf = deliveryConf(store.settings);
@@ -38,6 +39,9 @@ export async function bookCourier(
     const o = await loadForStaff(tx, storeId, orderId);
     if (o.fulfil !== "delivery" || !["confirmed", "ready"].includes(o.status)) throw new OrderError("bad_status");
     if (o.lat == null || o.lng == null) throw new OrderError("no_pin");
+    // A driver comes within minutes, so calling one days ahead is a mistake unless staff say otherwise.
+    const today = localParts(opts.now ?? new Date(), store.settings.timezone).date;
+    if (o.fulfilDate !== today && !opts.early) throw new OrderError("not_today", { fulfilDate: o.fulfilDate });
     const open = await tx.select({ id: deliveries.id }).from(deliveries).where(and(eq(deliveries.orderId, o.id), inArray(deliveries.status, ACTIVE)));
     if (open.length) throw new OrderError("courier_active");
     const [row] = await tx.insert(deliveries).values({

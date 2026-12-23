@@ -41,7 +41,9 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
   // Packed delivery orders whose driver fell through also wait on staff.
   const packed = await listOrders(db, store.id, { statuses: ["ready"], fulfil: "delivery" });
   const noDriver = packed.filter((o) => o.courier && ["canceled", "rejected", "expired"].includes(o.courier.status)).length;
-  const todo = toConfirm + noDriver;
+  // Cancelled orders stay with staff until the customer has the money back.
+  const unrefunded = (await listOrders(db, store.id, { unrefunded: true })).length;
+  const todo = toConfirm + noDriver + unrefunded;
   // Paid orders not packed yet. A rise in this number is a new order: the page beeps.
   const [{ n: toPack }] = await db.select({ n: sql<number>`count(*)::int` }).from(orders)
     .where(and(eq(orders.storeId, store.id), eq(orders.status, "confirmed")));
@@ -84,7 +86,7 @@ const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机（已停用�
 
 async function Orders({ db, store, today, f, q, now }: { db: DB; store: Store; today: string; f: string; q: string; now: number }) {
   const conf = deliveryConf(store.settings);
-  const courier: CourierUi = { vehicles: [...new Set([conf.serviceType, ...VEHICLES])], vehicle: conf.serviceType, test: isCourierTest(), now };
+  const courier: CourierUi = { vehicles: [...new Set([conf.serviceType, ...VEHICLES])], vehicle: conf.serviceType, test: isCourierTest(), now, today, cash: !!store.settings.acceptCash };
   const filters: Record<string, { label: string; q: Parameters<typeof listOrders>[2] }> = {
     todo: { label: "没做完的", q: { statuses: OPEN_STATUSES } },
     today: { label: "今天", q: { fulfilDate: today } },
@@ -94,7 +96,8 @@ async function Orders({ db, store, today, f, q, now }: { db: DB; store: Store; t
   const cur = filters[f] ? f : "todo";
   // Searching looks through every order, whatever tab was open.
   const list = await listOrders(db, store.id, q ? { search: q, limit: 40 } : filters[cur].q);
-  const rank = (o: (typeof list)[number]) => (o.status === "pending_confirm" || o.status === "refund_due"
+  if (!q && cur === "todo") list.push(...await listOrders(db, store.id, { unrefunded: true }));
+  const rank = (o: (typeof list)[number]) => (o.status === "pending_confirm" || o.status === "refund_due" || o.status === "cancelled"
     || (o.status === "ready" && !!o.courier && ["canceled", "rejected", "expired"].includes(o.courier.status)) ? 0 : 1);
   if (!q && cur === "todo") list.sort((a, b) => rank(a) - rank(b));
   if (q || cur === "done") list.sort((a, b) => b.id - a.id);
@@ -162,7 +165,8 @@ async function Prep({ db, store, today, date }: { db: DB; store: Store; today: s
         <div className="panel" key={x.key} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <div style={{ marginRight: "auto" }}><b>{x.fulfil === "delivery" ? "配送" : "自取"} {x.slot}</b>
             <div className="note">共 {x.total} 单，待备 {x.waiting} 单{x.total - x.waiting > 0 ? `，已备好 ${x.total - x.waiting} 单` : ""}{x.fulfil === "delivery" ? `，还没叫车 ${x.toCall} 单` : ""}</div></div>
-          {x.toCall > 0 && (
+          {x.toCall > 0 && d !== today && <span className="note">送货日当天才能整批叫车</span>}
+          {x.toCall > 0 && d === today && (
             <form action={actSlotBook}>{slotFields(x)}
               <ConfirmButton className="btn pri" ask={`${x.slot} 这个时段的 ${x.toCall} 单都备好了吗？确定后会一次叫 ${x.toCall} 辆车。`}>都备好了，{x.toCall} 单一起叫车</ConfirmButton>
             </form>
@@ -218,7 +222,7 @@ async function Cash({ db, store, today, date }: { db: DB; store: Store; today: s
       <table><tbody>
         <tr><td>这些单客人付的运费</td><td className="n">{money(c.deliveryFeesCents)}</td></tr>
         <tr><td>叫车花的钱（含小费）</td><td className="n">{money(c.courierCostCents)}</td></tr>
-        <tr><td><b>{gap >= 0 ? "运费多出来" : "店里贴的运费"}</b></td><td className="n"><b>{money(Math.abs(gap))}</b></td></tr>
+        <tr><td><b>{gap > 0 ? "运费多出来" : gap < 0 ? "店里贴的运费" : "运费和车费"}</b></td><td className="n"><b>{gap === 0 ? "刚好打平" : money(Math.abs(gap))}</b></td></tr>
       </tbody></table>
       {c.courierRows.length > 0 && (
         <table style={{ marginTop: 8 }}><thead><tr><th>订单</th><th className="n">客人付</th><th className="n">车费</th><th className="n">趟数</th></tr></thead>

@@ -81,7 +81,7 @@ export async function actAdvance(formData: FormData) {
 /** Packed and ready: call a courier for this order. */
 export async function actBook(formData: FormData) {
   await run(formData, ["owner", "staff"], "/admin", async (db, s) => {
-    await bookCourier(db, s.storeId, num(formData, "orderId"), s.staffId, { serviceType: str(formData, "serviceType").slice(0, 40) });
+    await bookCourier(db, s.storeId, num(formData, "orderId"), s.staffId, { serviceType: str(formData, "serviceType").slice(0, 40), early: formData.get("early") === "1" });
   });
 }
 
@@ -121,7 +121,7 @@ export async function actSlotBook(formData: FormData) {
       } catch (e) {
         if (!(e instanceof OrderError)) throw e;
         // No credit or no connection will fail every order the same way; stop and say so.
-        if (["courier_no_credit", "courier_unavailable"].includes(e.code)) throw e;
+        if (["courier_no_credit", "courier_unavailable", "not_today"].includes(e.code)) throw e;
         failed++;
       }
     }

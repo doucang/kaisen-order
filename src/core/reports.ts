@@ -43,9 +43,11 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
   });
 }
 
-export async function listOrders(db: DB, storeId: number, f: { ids?: number[]; statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; slot?: string; search?: string; limit?: number }): Promise<OrderView[]> {
+export async function listOrders(db: DB, storeId: number, f: { ids?: number[]; unrefunded?: boolean; statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; slot?: string; search?: string; limit?: number }): Promise<OrderView[]> {
   const conds = [eq(orders.storeId, storeId)];
   if (f.ids) conds.push(inArray(orders.id, f.ids.length ? f.ids : [-1]));
+  // Cancelled orders that still hold the customer's money.
+  if (f.unrefunded) conds.push(sql`${orders.status} = 'cancelled' and (select coalesce(sum(p.amount_cents), 0) from payments p where p.order_id = ${orders.id} and p.status = 'succeeded') > 0`);
   if (f.slot) conds.push(eq(orders.slot, f.slot));
   if (f.search?.trim()) {
     // Order code, customer name, or any run of digits from the phone number.

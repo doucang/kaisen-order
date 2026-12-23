@@ -5,7 +5,7 @@ import ConfirmButton from "../lib/ConfirmButton";
 import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actRefund } from "./actions";
 import { CHANNEL_ZH, COURIER_ZH, STATUS_TONE, STATUS_ZH, VEHICLE_ZH } from "./labels";
 
-export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; now: number }
+export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; now: number; today: string; cash: boolean }
 
 export default function OrderCard({ o, back, currency, courier }: { o: OrderView; back: string; currency: string; courier: CourierUi }) {
   const money = (c: number) => formatMoney(c, currency);
@@ -29,16 +29,21 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
   const canCall = delivery && !live && (o.status === "confirmed" || o.status === "ready");
   const trouble = delivery && o.status === "ready" && failed;
   const slow = live && c!.status === "assigning" && waitedMin >= 10;
+  // A driver arrives within minutes. For an order due another day the button asks first.
+  const early = o.fulfilDate !== courier.today;
+  const unrefunded = o.status === "cancelled" && o.paidCents > 0;
   const call = (label: string) => (
     <form action={actBook} className="callrow">{hidden}
       <select name="serviceType" defaultValue={courier.vehicle} aria-label="车型">
         {courier.vehicles.map((v) => <option key={v} value={v}>{VEHICLE_ZH[v] ?? v}</option>)}
       </select>
-      <button className="btn pri">{label}</button>
+      {early ? <><input type="hidden" name="early" value="1" />
+        <ConfirmButton className="btn" ask={`${o.code} 的送货日是 ${fmtDate("zh", o.fulfilDate)}，不是今天。现在叫车，司机几分钟内就会来。确定现在叫吗？`}>{label}（送货日 {fmtDate("zh", o.fulfilDate)}）</ConfirmButton></>
+        : <button className="btn pri">{label}</button>}
     </form>
   );
   return (
-    <article className={`ocard ${o.status === "pending_confirm" || o.status === "refund_due" || trouble || slow ? "alert" : ""}`}>
+    <article className={`ocard ${o.status === "pending_confirm" || o.status === "refund_due" || trouble || slow || unrefunded ? "alert" : ""}`}>
       <header>
         <b>{o.code}</b>
         <span className={`tag ${STATUS_TONE[o.status] ?? ""}`}>{STATUS_ZH[o.status]}</span>
@@ -62,6 +67,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
           : <span className="tag warn">{o.payMethod === "cash" ? "现金" : "线上"}待收 {money(owed)}</span>}
       </div>
       {o.paidCents > o.totalCents && <div><span className="tag red">多收了 {money(o.paidCents - o.totalCents)}，请退款</span></div>}
+      {unrefunded && <div className="courier bad"><b>这张单已取消，还有 {money(o.paidCents)} 没退给客人。</b><div className="note">在下面“取消、退款”里退。退清后这张单才会从这里消失。</div></div>}
 
       {delivery && c && (
         <div className={`courier ${failed ? "bad" : c.status === "completed" ? "" : "on"}`}>
@@ -110,7 +116,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
           </div>
         </details>
       )}
-      <details>
+      <details open={unrefunded || o.status === "refund_due"}>
         <summary>取消、退款</summary>
         {["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery"].includes(o.status) && (
           <div style={{ display: "grid", gap: 8, gridTemplateColumns: "1fr 1fr" }}>
@@ -122,13 +128,12 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
           <form action={actRefund} className="rowform" style={{ marginTop: 10 }}>{hidden}
             <label>退多少（{currency}）<input name="amount" type="number" step="0.01" min="0.01" max={o.paidCents / 100} defaultValue={o.paidCents / 100} required /></label>
             <label>怎么退<select name="mode" defaultValue={o.payMethod === "online" ? "original" : "cash"}>
-              <option value="original">原路退回</option><option value="cash">退现金</option><option value="credit">记作店内余额</option>
+              <option value="original">原路退回</option>{(courier.cash || o.payMethod === "cash") && <option value="cash">退现金</option>}<option value="credit">记作店内余额</option>
             </select></label>
             <label>原因<input name="reason" required /></label>
             <ConfirmButton className="btn sm" ask={`确定给 ${o.code} 退款吗？`}>退款</ConfirmButton>
           </form>
         )}
-        {o.paidCents > 0 && ["cancelled"].includes(o.status) && <p className="note">这张单已取消，但还有 {money(o.paidCents)} 没退。</p>}
       </details>
     </article>
   );

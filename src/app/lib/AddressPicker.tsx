@@ -214,7 +214,7 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
         </div>
       )}
       {(on || needPin) && (
-        <button type="button" className="link" disabled={busy === "here"} onClick={here}>
+        <button type="button" className={!on && lat == null ? "btn block sea" : "link"} style={!on && lat == null ? { marginTop: 8 } : undefined} disabled={busy === "here"} onClick={here}>
           {busy === "here" ? texts.locating : texts.myLocation}
         </button>
       )}
