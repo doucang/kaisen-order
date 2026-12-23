@@ -36,10 +36,10 @@ export function loadMaps(key: string, lang: Lang): Promise<typeof google.maps> {
   return loading;
 }
 
-/** The postcode of a point, or "" when Google has none for it. */
+/** The postcode and address of a point, or "" when Google has none for it. In English, because the courier reads the address. */
 export async function postcodeAt(maps: typeof google.maps, at: google.maps.LatLngLiteral): Promise<{ postcode: string; address: string }> {
   const { Geocoder } = (await maps.importLibrary("geocoding")) as google.maps.GeocodingLibrary;
-  const { results } = await new Geocoder().geocode({ location: at });
+  const { results } = await new Geocoder().geocode({ location: at, language: "en" });
   const postcode = results.flatMap((r) => r.address_components).find((c) => c.types.includes("postal_code"))?.long_name ?? "";
   return { postcode, address: results[0]?.formatted_address ?? "" };
 }
