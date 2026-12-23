@@ -48,6 +48,8 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
   const [{ n: toPack }] = await db.select({ n: sql<number>`count(*)::int` }).from(orders)
     .where(and(eq(orders.storeId, store.id), eq(orders.status, "confirmed")));
   const close = await dayClose(db, store.id, today, s.timezone);
+  // What came in today less what went back, so a refunded test order does not read as takings.
+  const net = money(close.onlineCents + close.cashCents - close.refundOnlineCents - close.refundCashCents);
   const err = one(sp.err);
   return (
     <>
@@ -61,7 +63,7 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
         <div className="figs">
           <Link className="fig" href="/admin?f=todo" prefetch={false} style={{ textDecoration: "none" }}><b style={todo ? { color: "var(--red)" } : {}}>{todo}</b><span>待你处理</span></Link>
           <Link className="fig" href="/admin?tab=prep" prefetch={false} style={{ textDecoration: "none" }}><b>{toPack}</b><span>待备货</span></Link>
-          <div className="fig"><b>{money(close.onlineCents + close.cashCents)}</b><span>今天已收</span></div>
+          <Link className="fig" href="/admin?tab=cash" prefetch={false} style={{ textDecoration: "none" }}><b className={net.length > 8 ? "long" : ""}>{net}</b><span>今天净收</span></Link>
         </div>
         <form action={actPause} style={{ marginBottom: 12 }}>
           <input type="hidden" name="back" value={`/admin?tab=${tab}`} />
