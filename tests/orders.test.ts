@@ -21,6 +21,9 @@ beforeEach(async () => {
   await seedIfEmpty(db, NOW);
   const [s] = await db.select().from(stores);
   storeId = s.id;
+  // These tests cover the set-up a store can still switch on: fixed zone fees and cash.
+  // The default (courier quotes, online payment only) is covered in delivery.test.ts.
+  await db.update(stores).set({ settings: { ...s.settings, acceptCash: true, delivery: { pricing: "zones" } } }).where(eq(stores.id, s.id));
   [{ id: staffId }] = await db.select().from(staff).where(eq(staff.role, "owner"));
   const [b] = await db.select().from(batches);
   batchId = b.id; fulfilDate = b.fulfilDates[0];
@@ -161,11 +164,10 @@ describe("order codes and roles", () => {
     expect(a.order.token).not.toBe(b.order.token);
   });
 
-  it("lets a driver finish deliveries but not pickups", async () => {
+  it("sends out only delivery orders", async () => {
     const { order } = await placeOrder(db, "kaisen", pre(), NOW);
     await pay(order.id);
     await advanceOrder(db, storeId, order.id, "ready", staffId);
-    expect(await code(() => advanceOrder(db, storeId, order.id, "completed", staffId, { deliveryOnly: true }))).toBe("bad_status");
     expect(await code(() => advanceOrder(db, storeId, order.id, "out_for_delivery", staffId))).toBe("bad_status");
     await advanceOrder(db, storeId, order.id, "completed", staffId);
     expect(await status(order.id)).toBe("completed");
@@ -176,8 +178,8 @@ describe("order codes and roles", () => {
     const { order } = await placeOrder(db, "kaisen", pre(d), NOW);
     await pay(order.id);
     await advanceOrder(db, storeId, order.id, "ready", staffId);
-    await advanceOrder(db, storeId, order.id, "out_for_delivery", staffId, { deliveryOnly: true });
-    await advanceOrder(db, storeId, order.id, "ready", staffId, { deliveryOnly: true });
+    await advanceOrder(db, storeId, order.id, "out_for_delivery", staffId);
+    await advanceOrder(db, storeId, order.id, "ready", staffId);
     expect(await status(order.id)).toBe("ready");
     await advanceOrder(db, storeId, order.id, "completed", staffId);
     expect(await paidCents(db, order.id)).toBe(order.totalCents);

@@ -123,3 +123,12 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .suggest .by{padding:6px 12px;font-size:12px;color:var(--mut);text-align:right}
 .pinmap{height:220px;border-radius:10px;border:1px solid var(--line);overflow:hidden;margin-top:6px}
 .addr input{scroll-margin-top:96px}
+/* Courier delivery */
+.courier{margin-top:8px;padding:10px;border-radius:10px;background:var(--ice);border-left:4px solid var(--line)}
+.courier.on{border-left-color:var(--ok)}.courier.bad{border-left-color:var(--red);background:#fdecea}
+.courier .links form{display:contents}
+.callrow{display:flex;gap:8px}.callrow select{flex:0 0 auto;min-height:48px;border:1px solid var(--line);border-radius:10px;padding:0 10px;font:inherit;background:#fff}
+.callrow .btn{flex:1}
+.steps{list-style:none;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:0;margin:0 0 12px;font-size:13px;color:var(--mut);text-align:center}
+.steps li{border-top:4px solid var(--line);padding-top:6px}
+.steps li.done{border-top-color:var(--ok);color:inherit}.steps li.now{border-top-color:var(--ok);color:inherit;font-weight:900}

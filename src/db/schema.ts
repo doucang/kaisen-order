@@ -107,6 +107,8 @@ export const orders = pgTable("orders", {
   holdExpiresAt: timestamp("hold_expires_at", { withTimezone: true }),
   deliveryMethod: text("delivery_method").$type<"own" | "lalamove">(),
   deliveryCostCents: integer("delivery_cost_cents"),
+  /** Road distance from the store, as the courier quoted it at checkout. */
+  distanceM: integer("distance_m"),
   deliveredPhoto: text("delivered_photo"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -176,3 +178,31 @@ export const auditLog = pgTable("audit_log", {
   detail: jsonb("detail").notNull().default({}),
   at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/**
+ * One courier booking for an order. An order can have several when a driver
+ * cancels and the store books again; the newest row is the current one.
+ */
+export const deliveries = pgTable("deliveries", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  orderId: integer("order_id").notNull().references(() => orders.id),
+  provider: text("provider").notNull(),
+  ref: text("ref").notNull(), // the courier's order id
+  // The courier's states, plus "returned": staff recorded that the goods came back to the store.
+  status: text("status").$type<"assigning" | "on_going" | "picked_up" | "completed" | "canceled" | "rejected" | "expired" | "returned">().notNull(),
+  serviceType: text("service_type").notNull(),
+  feeCents: integer("fee_cents").notNull(), // what the courier charges the store
+  tipCents: integer("tip_cents").notNull().default(0),
+  distanceM: integer("distance_m").notNull().default(0),
+  shareLink: text("share_link"),
+  driverName: text("driver_name"),
+  driverPhone: text("driver_phone"),
+  driverPlate: text("driver_plate"),
+  staffId: integer("staff_id").references(() => staff.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex("deliveries_provider_ref_uq").on(t.provider, t.ref),
+  index("deliveries_order_idx").on(t.orderId),
+]);

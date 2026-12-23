@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export default async function Login({ searchParams }: PageProps<"/admin/login">) {
   const s = await getSession();
-  if (s) redirect(s.role === "driver" ? "/driver" : "/admin");
+  if (s && s.role !== "driver") redirect("/admin");
   const { err } = await searchParams;
   return (
     <main className="wrap" style={{ maxWidth: 380 }}>

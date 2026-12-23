@@ -9,6 +9,11 @@ export const STATUS_TONE: Partial<Record<OrderStatus, string>> = {
 };
 export const CHANNEL_ZH: Record<string, string> = { preorder: "预订", sameday: "当天单", dinein: "堂食", counter: "柜台" };
 export const CATEGORY_ZH: Record<string, string> = { bowl: "盖饭", box: "刺身盒", limited: "本批限量", main: "其他", addon: "加购" };
+export const COURIER_ZH: Record<string, string> = {
+  assigning: "正在找司机", on_going: "司机正来店里取货", picked_up: "司机已取货，送往客人", completed: "司机已送达",
+  canceled: "这一趟已取消", rejected: "司机接单后退单了", expired: "两小时没有司机接单，已过期", returned: "没送成，东西已回店",
+};
+export const VEHICLE_ZH: Record<string, string> = { MOTORCYCLE: "摩托车", CAR: "轿车", SEDAN: "轿车", MPV: "七座车", VAN: "货车" };
 export const ERR_ZH: Record<string, string> = {
   sold_out: "名额或库存不够了，这张单确认不了。可以联系客人改单，或取消。",
   bad_status: "这张单的状态已经变了，请看最新状态。",
@@ -22,5 +27,14 @@ export const ERR_ZH: Record<string, string> = {
   bad_product: "商品信息不对，没有保存。",
   bad_pin: "新密码要 6 到 8 位数字，没有保存。",
   pin_taken: "这个密码已经有人在用，请换一个。",
+  no_pin: "这张单没有地图定位，叫不了车。请联系客人要定位，或用“不经 Lalamove 处理”。",
+  courier_active: "这张单已经叫了车，不用再叫。",
+  courier_no_credit: "Lalamove 钱包余额不够，没有叫成。请先充值再叫车。",
+  courier_cannot_cancel: "司机接单已经超过 5 分钟，Lalamove 不让取消了。要取消请直接联系 Lalamove 客服。",
+  courier_bad_phone: "Lalamove 不接受这个电话号码。请检查客人电话和设置里的店里电话。",
+  courier_unavailable: "Lalamove 暂时连不上，没有成功，请稍后再试。",
+  courier_some_failed: "有的单没叫成（多半是没有地图定位，或者电话不对）。请到订单页逐张看。",
+  too_far: "这个地址超出了设置里的最远配送距离。",
+  bad_delivery: "配送设置里有不对的地方，没有保存。坐标请照“3.1390, 101.6869”这样贴，最远距离填 1 到 100。",
   bad_batch: "批次信息不对，没有保存。到货日、截单时间和至少一个取货日期都要选。",
 };

@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 
 /**
  * Keeps a staff page current without anyone reloading it, and draws attention
- * when the number of orders waiting on staff goes up.
+ * when the number of orders waiting on staff goes up: a new paid order, or
+ * one that needs a decision.
  */
 export default function Live({ everyMs, waiting }: { everyMs: number; waiting?: number }) {
   const router = useRouter();

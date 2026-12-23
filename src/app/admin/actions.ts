@@ -4,7 +4,9 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { auditLog, batchItems, batches, products, staff, stores, type OrderStatus } from "@/db/schema";
 import { hashPin, verifyPin, type Session } from "@/core/auth";
-import { advanceOrder, cancelOrder, confirmCashOrder, refundOrder, type RefundMode } from "@/core/orders";
+import { advanceOrder, confirmCashOrder, refundOrder, type RefundMode } from "@/core/orders";
+import { bookCourier, cancelCourier, cancelOrderAndCourier, returnToStore, tipCourier } from "@/core/delivery";
+import { deliveryConf } from "@/core/courier";
 import { listOrders, recordCashCount } from "@/core/reports";
 import { zonedToUtc } from "@/core/time";
 import { OrderError, type StoreSettings, type Zone } from "@/core/types";
@@ -20,14 +22,15 @@ export async function login(formData: FormData) {
   if (fails.length >= 8) redirect("/admin/login?err=locked");
   const pin = String(formData.get("pin") ?? "");
   const db = await getDb();
-  const all = await db.select().from(staff).where(eq(staff.active, true));
+  // Deliveries go by courier now; driver sign-ins from the earlier version no longer open anything.
+  const all = (await db.select().from(staff).where(eq(staff.active, true))).filter((s) => s.role !== "driver");
   const who = /^\d{4,8}$/.test(pin) ? all.find((s) => verifyPin(pin, s.pinHash)) : undefined;
   if (!who) {
     fails.push(now);
     redirect("/admin/login?err=pin");
   }
   await startSession({ staffId: who.id, storeId: who.storeId, role: who.role, name: who.name });
-  redirect(who.role === "driver" ? "/driver" : "/admin");
+  redirect("/admin");
 }
 
 export async function logout() {
@@ -39,7 +42,7 @@ export async function logout() {
 
 function backOf(formData: FormData, fallback: string): string {
   const b = String(formData.get("back") ?? "");
-  return /^\/(admin|driver)(\?[\w=&%.\-]*)?$/.test(b) ? b : fallback;
+  return /^\/admin(\?[\w=&%.\-]*)?$/.test(b) ? b : fallback;
 }
 const num = (formData: FormData, k: string) => Number(formData.get(k));
 const cents = (formData: FormData, k: string) => Math.round(Number(formData.get(k)) * 100);
@@ -66,12 +69,28 @@ export async function actConfirm(formData: FormData) {
 }
 
 export async function actAdvance(formData: FormData) {
-  await run(formData, ["owner", "staff", "driver"], "/admin", async (db, s) => {
+  await run(formData, ["owner", "staff"], "/admin", async (db, s) => {
     const to = str(formData, "to") as OrderStatus;
-    // Drivers only handle the delivery leg.
-    if (s.role === "driver" && !["out_for_delivery", "completed", "ready"].includes(to)) throw new OrderError("bad_status");
-    await advanceOrder(db, s.storeId, num(formData, "orderId"), to, s.staffId, { cashCollected: formData.get("cash") === "1", deliveryOnly: s.role === "driver" });
+    const orderId = num(formData, "orderId");
+    const [o] = await listOrders(db, s.storeId, { ids: [orderId] });
+    if (to === "ready" && o?.status === "out_for_delivery") return returnToStore(db, s.storeId, orderId, s.staffId);
+    await advanceOrder(db, s.storeId, orderId, to, s.staffId, { cashCollected: formData.get("cash") === "1" });
   });
+}
+
+/** Packed and ready: call a courier for this order. */
+export async function actBook(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin", async (db, s) => {
+    await bookCourier(db, s.storeId, num(formData, "orderId"), s.staffId, { serviceType: str(formData, "serviceType").slice(0, 40) });
+  });
+}
+
+export async function actCourierCancel(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin", (db, s) => cancelCourier(db, s.storeId, num(formData, "orderId"), s.staffId));
+}
+
+export async function actCourierTip(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin", (db, s) => tipCourier(db, s.storeId, num(formData, "orderId"), cents(formData, "tip"), s.staffId));
 }
 
 /** The kitchen finished a whole time slot: every confirmed order in it becomes ready. */
@@ -90,9 +109,29 @@ export async function actSlotReady(formData: FormData) {
   });
 }
 
+/** A whole delivery slot is packed: call a courier for every order in it that has none on the way. */
+export async function actSlotBook(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin?tab=prep", async (db, s) => {
+    const list = await listOrders(db, s.storeId, { fulfilDate: str(formData, "date"), fulfil: "delivery", slot: str(formData, "slot"), statuses: ["confirmed", "ready"] });
+    let failed = 0;
+    for (const o of list) {
+      if (o.courier && ["assigning", "on_going", "picked_up"].includes(o.courier.status)) continue;
+      try {
+        await bookCourier(db, s.storeId, o.id, s.staffId, {});
+      } catch (e) {
+        if (!(e instanceof OrderError)) throw e;
+        // No credit or no connection will fail every order the same way; stop and say so.
+        if (["courier_no_credit", "courier_unavailable"].includes(e.code)) throw e;
+        failed++;
+      }
+    }
+    if (failed) throw new OrderError("courier_some_failed");
+  });
+}
+
 export async function actCancel(formData: FormData) {
   await run(formData, ["owner", "staff"], "/admin", (db, s) =>
-    cancelOrder(db, s.storeId, num(formData, "orderId"), s.staffId, { noShow: formData.get("noShow") === "1", reason: str(formData, "reason") }));
+    cancelOrderAndCourier(db, s.storeId, num(formData, "orderId"), s.staffId, { noShow: formData.get("noShow") === "1", reason: str(formData, "reason") }));
 }
 
 export async function actRefund(formData: FormData) {
@@ -146,6 +185,25 @@ export async function actSettings(formData: FormData) {
       && zones.every((z) => z.postcodes.length > 0);
     if (!ok) throw new OrderError("bad_settings");
     await patchSettings(db, s, patch, "settings_changed");
+  });
+}
+
+/** Where the courier collects, how far the store delivers, and how the fee is set. */
+export async function actDelivery(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const [store] = await db.select().from(stores).where(eq(stores.id, s.storeId));
+    const at = str(formData, "pickupAt").match(/^\(?\s*(-?\d{1,2}(?:\.\d+)?)\s*[,，\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*\)?$/);
+    const maxKm = num(formData, "maxKm");
+    const pricing = str(formData, "pricing") === "zones" ? "zones" : "quote";
+    const serviceType = str(formData, "serviceType").toUpperCase().slice(0, 40);
+    const phone = str(formData, "pickupPhone").replace(/\D/g, "");
+    if (!at || Math.abs(Number(at[1])) > 90 || Math.abs(Number(at[2])) > 180 || !(maxKm >= 1 && maxKm <= 100) || !/^[A-Z0-9_]+$/.test(serviceType) || phone.length < 9) throw new OrderError("bad_delivery");
+    const lat = Number(at[1]), lng = Number(at[2]);
+    const delivery = {
+      ...deliveryConf(store.settings), pricing, maxKm, serviceType,
+      pickup: { lat, lng, address: str(formData, "pickupAddress").slice(0, 300), name: str(formData, "pickupName").slice(0, 80), phone },
+    } satisfies StoreSettings["delivery"];
+    await patchSettings(db, s, { delivery, mapCenter: { lat, lng }, acceptCash: formData.get("acceptCash") === "on" }, "delivery_changed");
   });
 }
 

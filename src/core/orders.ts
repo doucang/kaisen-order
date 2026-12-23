@@ -8,12 +8,14 @@ import {
 import { getProvider } from "@/payments";
 import type { PaymentEvent } from "@/payments/provider";
 import { normalizePhone } from "./money";
+import { customerFee, deliveryConf, quoteDelivery } from "./courier";
 import { hm, localParts, slotStart } from "./time";
+import type { CourierProvider } from "@/delivery/provider";
 import { OrderError, type ChosenOption, type Lang, type StoreSettings, type Zone } from "./types";
 
 export type Store = typeof stores.$inferSelect;
 export type Order = typeof orders.$inferSelect;
-type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
+export type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
 
 export interface CartLine {
   productId: number;
@@ -37,6 +39,8 @@ export interface PlaceOrderInput {
   lat?: number | null;
   lng?: number | null;
   placeId?: string | null;
+  /** The delivery fee the customer was shown; an order is refused rather than charged a different one. */
+  shownFeeCents?: number;
   note?: string;
   payMethod: "online" | "cash";
   lang?: Lang;
@@ -139,11 +143,11 @@ async function releaseStock(tx: Tx, order: Order) {
   await tx.update(orders).set({ stockHeld: false }).where(eq(orders.id, order.id));
 }
 
-async function audit(tx: DB | Tx, storeId: number, action: string, orderId: number | null, staffId: number | null, detail: Record<string, unknown> = {}) {
+export async function audit(tx: DB | Tx, storeId: number, action: string, orderId: number | null, staffId: number | null, detail: Record<string, unknown> = {}) {
   await tx.insert(auditLog).values({ storeId, action, orderId, staffId, detail });
 }
 
-async function setStatus(tx: Tx, orderId: number, status: OrderStatus, extra: Partial<Order> = {}) {
+export async function setStatus(tx: Tx, orderId: number, status: OrderStatus, extra: Partial<Order> = {}) {
   await tx.update(orders).set({ status, updatedAt: new Date(), ...extra }).where(eq(orders.id, orderId));
 }
 
@@ -189,7 +193,7 @@ export interface PlacedOrder { order: Order; payUrl: string | null }
  *   the provider notifies the server (see handlePaymentEvent).
  * - Cash: the order waits for staff; it takes stock only when staff confirm it.
  */
-export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInput, now = new Date()): Promise<PlacedOrder> {
+export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInput, now = new Date(), courier?: CourierProvider): Promise<PlacedOrder> {
   await expireHolds(db, now);
   const [store] = await db.select().from(stores).where(eq(stores.slug, storeSlug));
   if (!store) throw new OrderError("no_store");
@@ -198,6 +202,16 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
   const phone = normalizePhone(input.phone);
   if (!name) throw new OrderError("name_required");
   if (phone.length < 9 || phone.length > 15) throw new OrderError("phone_invalid");
+  if (input.payMethod === "cash" && !s.acceptCash) throw new OrderError("cash_off");
+
+  // A courier delivery is priced by the courier for this address, before anything is written.
+  const byQuote = input.fulfil === "delivery" && deliveryConf(s).pricing === "quote";
+  let quoted: { feeCents: number; distanceM: number } | null = null;
+  if (byQuote) {
+    if (!input.address?.trim()) throw new OrderError("address_required");
+    if (!Number.isFinite(input.lat) || !Number.isFinite(input.lng)) throw new OrderError("pin_required");
+    quoted = await quoteDelivery(s, { lat: input.lat!, lng: input.lng!, address: input.address.trim() }, { lang: input.lang }, courier);
+  }
 
   const order = await db.transaction(async (tx) => {
     await checkRules(tx, store, input, now);
@@ -208,10 +222,15 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
     let deliveryFeeCents = 0;
     if (input.fulfil === "delivery") {
       if (!input.address?.trim()) throw new OrderError("address_required");
-      zone = zoneFor(s, input.postcode ?? "");
-      if (!zone) throw new OrderError("no_zone");
       if (subtotalCents < s.deliveryMinCents) throw new OrderError("below_delivery_min", { minCents: s.deliveryMinCents });
-      deliveryFeeCents = deliveryFee(s, zone, subtotalCents);
+      if (quoted) {
+        deliveryFeeCents = customerFee(s, quoted.feeCents, subtotalCents);
+        if (input.shownFeeCents != null && input.shownFeeCents !== deliveryFeeCents) throw new OrderError("fee_changed", { feeCents: deliveryFeeCents });
+      } else {
+        zone = zoneFor(s, input.postcode ?? "");
+        if (!zone) throw new OrderError("no_zone");
+        deliveryFeeCents = deliveryFee(s, zone, subtotalCents);
+      }
     }
     const totalCents = subtotalCents + deliveryFeeCents;
     if (input.payMethod === "cash" && input.fulfil === "delivery" && totalCents > s.cashDeliveryCapCents) {
@@ -237,7 +256,7 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
       subtotalCents, deliveryFeeCents, totalCents,
       status: online ? "pending_payment" : "pending_confirm",
       holdExpiresAt: online ? new Date(now.getTime() + s.holdMinutes * 60_000) : null,
-      deliveryMethod: input.fulfil === "delivery" ? "own" : null,
+      deliveryMethod: input.fulfil === "delivery" ? "lalamove" : null, distanceM: quoted?.distanceM ?? null,
     }).returning();
     await tx.insert(orderItems).values(lines.map((l) => ({ orderId: created.id, ...l })));
     if (online) await reserveStock(tx, created, lines);
@@ -371,7 +390,7 @@ export async function handlePaymentEvent(db: DB, provider: string, evt: PaymentE
 
 // ---------- staff actions ----------
 
-async function loadForStaff(tx: Tx, storeId: number, orderId: number): Promise<Order> {
+export async function loadForStaff(tx: Tx, storeId: number, orderId: number): Promise<Order> {
   const [o] = await tx.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, storeId))).for("update");
   if (!o) throw new OrderError("no_order");
   return o;
@@ -408,7 +427,7 @@ const NEXT: Partial<Record<OrderStatus, OrderStatus[]>> = {
   out_for_delivery: ["completed", "ready"],
 };
 
-export interface AdvanceOpts { cashCollected?: boolean; deliveredPhoto?: string; deliveryOnly?: boolean }
+export interface AdvanceOpts { cashCollected?: boolean; deliveredPhoto?: string }
 
 /**
  * Move an order forward. Completing an order that still owes money requires
@@ -418,7 +437,6 @@ export async function advanceOrder(db: DB, storeId: number, orderId: number, to:
   await db.transaction(async (tx) => {
     const o = await loadForStaff(tx, storeId, orderId);
     if (!NEXT[o.status]?.includes(to)) throw new OrderError("bad_status");
-    if (opts.deliveryOnly && o.fulfil !== "delivery") throw new OrderError("bad_status");
     if (to === "out_for_delivery" && o.fulfil !== "delivery") throw new OrderError("bad_status");
     if (to === "completed") {
       const owed = o.totalCents - (await chargedCents(tx, o.id));

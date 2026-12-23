@@ -5,7 +5,7 @@ import type { Lang, Zone } from "@/core/types";
 import { formatMoney } from "@/core/money";
 import { errorText, fmtDate, fmtDateTime, pick, tr, type Key } from "@/i18n";
 import AddressPicker, { type MapsConfig } from "../lib/AddressPicker";
-import { submitOrder } from "./actions";
+import { quoteFee, submitOrder, type FeeResult } from "./actions";
 
 type Mode = "sameday" | "preorder";
 type Picked = { groupId: string; choiceId: string }[];
@@ -106,6 +106,10 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
   });
   const contact = useMemo(() => ({ name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, addressDetail: f.addressDetail, ...geo }), [f, geo]);
   const [pay, setPay] = useState<"online" | "cash">(saved.pay ?? "online");
+  const byQuote = (s.delivery?.pricing ?? "quote") === "quote";
+  const [quoted, setQuoted] = useState<{ key: string; res: FeeResult } | null>(null);
+  /** Bumped to ask the courier again, after the server says the price moved. */
+  const [requote, setRequote] = useState(0);
   const [error, setError] = useState("");
   const [flash, setFlash] = useState("");
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,13 +182,35 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
 
   const count = cart.reduce((n, l) => n + l.qty, 0);
   const subtotal = cart.reduce((sum, l) => sum + unit(l) * l.qty, 0);
-  const zone = fulfil === "delivery" ? findZone(s.zones, f.postcode) : undefined;
+  const zone = fulfil === "delivery" && !byQuote ? findZone(s.zones, f.postcode) : undefined;
   const freeAt = s.freeDeliveryMinCents;
-  const fee = fulfil === "delivery" && zone ? (freeAt != null && subtotal >= freeAt ? 0 : zone.feeCents) : 0;
+  const free = freeAt != null && subtotal >= freeAt;
+  // Courier pricing: the fee is whatever the courier asks for this pin, fetched when the pin moves.
+  const pinKey = fulfil === "delivery" && byQuote && geo.lat != null && geo.lng != null ? `${geo.lat.toFixed(5)},${geo.lng.toFixed(5)}|${requote}` : "";
+  const quote = pinKey && quoted?.key === pinKey ? quoted.res : null;
+  const feeKnown = byQuote ? !!quote?.ok : !!zone;
+  const fee = fulfil !== "delivery" || free ? 0 : byQuote ? (quote?.ok ? quote.courierFeeCents : 0) : zone?.feeCents ?? 0;
   const total = subtotal + fee;
   const belowMin = fulfil === "delivery" && subtotal < s.deliveryMinCents;
   const cashBlocked = fulfil === "delivery" && total > s.cashDeliveryCapCents;
-  const payMethod = cashBlocked ? "online" : pay;
+  const payMethod = !s.acceptCash || cashBlocked ? "online" : pay;
+  const quoteProblem = quote && !quote.ok
+    ? quote.code === "too_far" ? t("tooFar", { km: String(quote.detail?.maxKm ?? "") }) : t("quoteFail") : "";
+
+  const slug = menu.store.slug;
+  const pinAddress = useRef(f.address);
+  useEffect(() => { pinAddress.current = f.address; });
+  useEffect(() => {
+    if (!pinKey) return;
+    let stale = false;
+    const [lat, lng] = pinKey.split("|")[0].split(",").map(Number);
+    // A dragged pin reports many positions; wait for it to rest.
+    const timer = setTimeout(async () => {
+      const res = await quoteFee(slug, { lat, lng, address: pinAddress.current, lang }).catch((): FeeResult => ({ ok: false, code: "courier_unavailable" }));
+      if (!stale) setQuoted({ key: pinKey, res });
+    }, 350);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [pinKey, slug, lang]);
 
   /** The first thing still missing, with the field to jump to. */
   const missing = (): [Key, string] | null => {
@@ -193,7 +219,11 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
     if (f.phone.replace(/\D/g, "").length < 9) return ["needPhone", "f-phone"];
     if (fulfil === "delivery") {
       if (!f.address.trim()) return ["needAddress", "f-address"];
-      if (!zone) return [f.postcode.trim().length >= 5 ? "zoneNone" : "needPostcode", "f-postcode"];
+      if (byQuote) {
+        if (!pinKey) return [maps ? "needPin" : "needPinHere", "f-address"];
+        if (!quote) return ["feeWait", "f-fee"];
+        if (!quote.ok) return [quote.code === "too_far" ? "tooFar" : "quoteFail", "f-address"];
+      } else if (!zone) return [f.postcode.trim().length >= 5 ? "zoneNone" : "needPostcode", "f-postcode"];
       if (belowMin) return ["needMin", "menu"];
     }
     return null;
@@ -202,7 +232,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
   const submit = () => {
     const miss = missing();
     if (miss) {
-      setError(t(miss[0], { amt: money(s.deliveryMinCents) }));
+      setError(t(miss[0], { amt: money(s.deliveryMinCents), km: String(s.delivery?.maxKm ?? 20) }));
       const el = document.getElementById(miss[1]);
       el?.scrollIntoView({ behavior: "smooth", block: "center" });
       if (el instanceof HTMLInputElement) el.focus({ preventScroll: true });
@@ -216,6 +246,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
         items: cart.map((l) => ({ productId: l.productId, qty: l.qty, options: l.options })),
         name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, addressDetail: f.addressDetail,
         lat: geo.lat, lng: geo.lng, placeId: geo.placeId || null, note: f.note, payMethod, lang,
+        ...(fulfil === "delivery" && byQuote ? { shownFeeCents: fee } : {}),
       });
       if (res.ok) {
         // The order exists now; an emptied cart keeps it from being placed twice.
@@ -223,7 +254,11 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
           localStorage.setItem(storeKey, JSON.stringify({ carts: { ...carts, [mode]: [] }, contact, fulfil, pay } satisfies Saved));
         } catch { /* nothing to clear */ }
         window.location.href = res.url;
-      } else setError(errorText(lang, res.code));
+      } else if (res.code === "fee_changed") {
+        // The courier's price moved since it was shown. Show the new one and let the customer decide.
+        setRequote((n) => n + 1);
+        setError(t("feeChanged", { amt: money(Number(res.detail?.feeCents ?? 0)) }));
+      } else setError(res.code === "too_far" ? t("tooFar", { km: String(res.detail?.maxKm ?? s.delivery?.maxKm ?? 20) }) : errorText(lang, res.code));
     });
   };
 
@@ -367,37 +402,52 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
                   }
                   setError("");
                 }}
+                needPin={byQuote}
                 texts={{
-                  label: t("address"), placeholder: t("addrPlaceholder"), myLocation: t("addrHere"), locating: t("addrLocating"),
+                  label: t("address"), placeholder: t("addrPlaceholder"), myLocation: t(maps ? "addrHere" : "addrHereOnly"), locating: t("addrLocating"),
                   locateFail: t("addrLocateFail"), located: t("addrLocated"), pickHint: t("addrPickHint"),
+                  locatedPlain: t("addrLocatedPlain"), pinned: t("addrPinned"),
                 }}
               />
               {input("addressDetail", t("addrDetail"), { placeholder: t("addrDetailPh"), autoComplete: "address-line2", maxLength: "200" })}
-              {input("postcode", t("postcode"), { inputMode: "numeric", autoComplete: "postal-code", maxLength: "5" })}
-              {f.postcode.trim().length >= 5 && (zone
-                ? <p className="note">{t("zoneIs", { zone: pick(lang, zone.nameZh, zone.nameEn) })}</p>
-                : <p className="err">{t("zoneNone")}</p>)}
+              {byQuote ? (
+                <>
+                  {quoteProblem && <p className="err">{quoteProblem}</p>}
+                  {quote?.ok && <p className="note" id="f-fee">{t(free ? "feeByFree" : "feeBy", { km: (quote.distanceM / 1000).toFixed(1), amt: money(quote.courierFeeCents) })}</p>}
+                  {pinKey && !quote && <p className="note" id="f-fee">{t("feeWait")}</p>}
+                  {!pinKey && <p className="note">{t(maps ? "feeNeedPin" : "feeNeedHere")}</p>}
+                </>
+              ) : (
+                <>
+                  {input("postcode", t("postcode"), { inputMode: "numeric", autoComplete: "postal-code", maxLength: "5" })}
+                  {f.postcode.trim().length >= 5 && (zone
+                    ? <p className="note">{t("zoneIs", { zone: pick(lang, zone.nameZh, zone.nameEn) })}</p>
+                    : <p className="err">{t("zoneNone")}</p>)}
+                </>
+              )}
               {belowMin && <p className="err">{t("minDelivery", { amt: money(s.deliveryMinCents) })}</p>}
-              {zone && freeAt != null && subtotal < freeAt && <p className="note">{t("freeMore", { amt: money(freeAt - subtotal) })}</p>}
-              <p className="note">{t("ruleFail")}</p>
+              {feeKnown && freeAt != null && subtotal < freeAt && <p className="note">{t("freeMore", { amt: money(freeAt - subtotal) })}</p>}
+              <p className="note">{t(byQuote ? "ruleFailCourier" : "ruleFail")}</p>
             </>
           )}
           {input("note", t("note"))}
 
-          <div className="field"><span>{t("payHow")}</span>
-            <div className="seg">
-              <button className="opt" aria-pressed={payMethod === "online"} onClick={() => setPay("online")}>
-                {t("payOnline")}<small>{t("payOnlineSub")}</small>
-              </button>
-              <button className="opt" disabled={cashBlocked} aria-pressed={payMethod === "cash"} onClick={() => setPay("cash")}>
-                {t("payCash")}<small>{cashBlocked ? t("cashCap", { amt: money(s.cashDeliveryCapCents) }) : t("payCashSub")}</small>
-              </button>
+          {s.acceptCash ? (
+            <div className="field"><span>{t("payHow")}</span>
+              <div className="seg">
+                <button className="opt" aria-pressed={payMethod === "online"} onClick={() => setPay("online")}>
+                  {t("payOnline")}<small>{t("payOnlineSub")}</small>
+                </button>
+                <button className="opt" disabled={cashBlocked} aria-pressed={payMethod === "cash"} onClick={() => setPay("cash")}>
+                  {t("payCash")}<small>{cashBlocked ? t("cashCap", { amt: money(s.cashDeliveryCapCents) }) : t("payCashSub")}</small>
+                </button>
+              </div>
             </div>
-          </div>
+          ) : <p className="note" style={{ marginTop: 12 }}>{t("payOnlineOnly")}</p>}
 
           <div style={{ marginTop: 14 }}>
             <div className="sum"><span>{t("subtotal")}</span><span>{money(subtotal)}</span></div>
-            {fulfil === "delivery" && <div className="sum"><span>{t("deliveryFee")}</span><span>{zone ? (fee === 0 ? t("free") : money(fee)) : "–"}</span></div>}
+            {fulfil === "delivery" && <div className="sum"><span>{t("deliveryFee")}</span><span>{feeKnown ? (fee === 0 ? t("free") : money(fee)) : pinKey && !quote ? "…" : "–"}</span></div>}
             <div className="sum big"><span>{t("total")}</span><span>{money(total)}</span></div>
           </div>
           {error && <p className="err" role="alert" style={{ marginTop: 10 }}>{error}</p>}

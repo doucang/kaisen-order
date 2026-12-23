@@ -5,6 +5,8 @@ import { expireHolds } from "@/core/orders";
 import { getOrderByToken } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { isTestMode } from "@/payments/webhook";
+import { isCourierTest } from "@/delivery";
+import { deliveryConf } from "@/core/courier";
 import { fmtDate, fmtTime, pick, tr, type Key } from "@/i18n";
 import { payAgain } from "../../actions";
 import Refresher from "./Refresher";
@@ -24,9 +26,21 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
   const s = store.settings;
   const money = (c: number) => formatMoney(c, s.currency);
   const owed = o.owedCents;
+  const testCourier = isCourierTest();
   const tone = ["confirmed", "ready", "out_for_delivery", "completed"].includes(o.status) ? "ok"
     : ["cancelled", "expired", "refund_due"].includes(o.status) ? "bad" : "warn";
   const waiting = o.status === "pending_payment" || o.status === "pending_confirm";
+  const delivery = o.fulfil === "delivery";
+  const moving = ["confirmed", "ready", "out_for_delivery"].includes(o.status);
+  // Where a courier delivery stands, in the customer's words.
+  const c = o.courier;
+  const cLive = !!c && ["assigning", "on_going", "picked_up"].includes(c.status);
+  const stage: Key = o.status === "completed" ? "dl_completed"
+    : o.status === "out_for_delivery" ? "dl_picked_up"
+    : o.status === "ready" ? (cLive && c!.status === "on_going" ? "dl_on_going" : c?.status === "returned" ? "dl_returned" : "dl_assigning")
+    : cLive ? (c!.status === "on_going" ? "dl_on_going" : "dl_assigning") : "dl_confirmed";
+  const step = o.status === "completed" ? 4 : o.status === "out_for_delivery" ? 3 : o.status === "ready" ? 2 : 1;
+  const driverTel = c?.driverPhone ? (c.driverPhone.startsWith("+") ? c.driverPhone : "+" + c.driverPhone) : "";
   const menuUrl = `/${slug}${lang === "en" ? "?lang=en" : ""}`;
   const wa = s.whatsapp ? `https://wa.me/${s.whatsapp}?text=${encodeURIComponent(`${t("order")} ${o.code}`)}` : null;
   return (
@@ -35,6 +49,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
       <div className="top"><b>{pick(lang, store.nameZh, store.nameEn)}</b><a href={menuUrl}>{t("back")}</a></div>
       <main className="wrap" style={{ maxWidth: 620 }}>
         {waiting && <Refresher everyMs={5000} />}
+        {!waiting && moving && <Refresher everyMs={delivery ? 15000 : 60000} />}
         <h1>{t("order")} {o.code}</h1>
         <div className={`status ${tone}`}>{t(("st_" + o.status) as Key)}</div>
         {o.status === "pending_payment" && (
@@ -45,6 +60,24 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
           </>
         )}
         {o.status === "pending_confirm" && <p className="note">{t("payCashSub")}</p>}
+        {delivery && (moving || o.status === "completed") && (
+          <div className="panel track">
+            <ol className="steps" aria-label={t("dl_progress")}>
+              {(["dl_s1", "dl_s2", "dl_s3", "dl_s4"] as Key[]).map((k, i) => <li key={k} className={i + 1 < step ? "done" : i + 1 === step ? "now" : ""}>{t(k)}</li>)}
+            </ol>
+            <p><b>{t(stage)}</b></p>
+            {cLive && c!.driverName && (
+              <p className="note">{t("dl_driver")} {c!.driverName}{c!.driverPlate && <> · {c!.driverPlate}</>}</p>
+            )}
+            {cLive && c!.status !== "assigning" && (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                {c!.shareLink && !testCourier && <a className="btn sm" href={c!.shareLink} target="_blank" rel="noreferrer">{t("dl_track")}</a>}
+                {driverTel && <a className="btn sm" href={`tel:${driverTel}`}>{t("dl_call")}</a>}
+              </div>
+            )}
+            {cLive && testCourier && c!.shareLink && <p className="note" style={{ marginTop: 8 }}><a href={c!.shareLink}>模拟司机页（测试用）</a></p>}
+          </div>
+        )}
         <div className="panel">
           <div className="sum"><span>{t(o.fulfil === "delivery" ? "delivery" : "pickup")}</span><b>{fmtDate(lang, o.fulfilDate)} · {o.slot}</b></div>
           <div className="sum"><span>{t("name")}</span><span>{o.customerName} · +{o.customerPhone}</span></div>
@@ -70,7 +103,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
           )}
         </div>
         <p className="note" style={{ marginTop: 14 }}>{t("keepLink")}</p>
-        {o.fulfil === "delivery" && <p className="note" style={{ marginTop: 8 }}>{t("ruleFail")}</p>}
+        {delivery && <p className="note" style={{ marginTop: 8 }}>{t(deliveryConf(s).pricing === "quote" ? "ruleFailCourier" : "ruleFail")}</p>}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
           {wa && <a className="btn" href={wa}>{t("askStore")}</a>}
           <a className="btn" href={`/${slug}?again=${token}${lang === "en" ? "&lang=en" : ""}`}>{t("orderAgain")}</a>

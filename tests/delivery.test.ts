@@ -1,0 +1,200 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { createPgliteDb, type DB } from "@/db/client";
+import { seedIfEmpty } from "@/db/seed";
+import { batches, deliveries, orders, payments, products, staff, stores } from "@/db/schema";
+import { handlePaymentEvent, placeOrder, type PlaceOrderInput } from "@/core/orders";
+import {
+  applyCourierState, bookCourier, cancelCourier, cancelOrderAndCourier, processCourierWebhook, returnToStore, tipCourier,
+} from "@/core/delivery";
+import { dayClose, listOrders } from "@/core/reports";
+import { mockCourier, signMockCourier } from "@/delivery/mock";
+import { CourierError, type CourierProvider, type CourierState } from "@/delivery/provider";
+import { OrderError } from "@/core/types";
+
+// 2026-12-22 14:00 in Kuala Lumpur. The sample store collects from the city centre (3.139, 101.6869).
+const NOW = new Date("2026-12-22T06:00:00Z");
+const NEAR = { address: "Sample Residences, Jalan Sample", addressDetail: "B-12-3", lat: 3.1488, lng: 101.7133 }; // about 3 km
+const FAR = { address: "Far Away, Seremban", lat: 2.7297, lng: 101.9381 }; // about 55 km
+let db: DB, storeId: number, staffId: number, batchId: number, fulfilDate: string, P: number[];
+
+beforeEach(async () => {
+  db = await createPgliteDb();
+  await seedIfEmpty(db, NOW);
+  [{ id: storeId }] = await db.select().from(stores);
+  [{ id: staffId }] = await db.select().from(staff);
+  const [b] = await db.select().from(batches);
+  batchId = b.id; fulfilDate = b.fulfilDates[0];
+  P = (await db.select().from(products)).map((p) => p.id);
+});
+
+const send = (over: Partial<PlaceOrderInput> = {}): PlaceOrderInput => ({
+  channel: "preorder", batchId, fulfil: "delivery", fulfilDate, slot: "11:00-13:00", ...NEAR,
+  items: [{ productId: P[4], qty: 2 }], name: "Test", phone: "012-555 0100", payMethod: "online", lang: "zh", ...over,
+});
+const code = async (fn: () => Promise<unknown>) => {
+  try { await fn(); } catch (e) { if (e instanceof OrderError) return e.code; throw e; }
+  return "no_error";
+};
+const paid = async (over: Partial<PlaceOrderInput> = {}) => {
+  const { order } = await placeOrder(db, "kaisen", send(over), NOW, mockCourier);
+  const [p] = await db.select().from(payments).where(eq(payments.orderId, order.id));
+  await handlePaymentEvent(db, "mock", { eventId: "e" + p.id, ref: p.providerRef!, status: "succeeded", amountCents: p.amountCents });
+  return order;
+};
+const status = async (id: number) => (await db.select().from(orders).where(eq(orders.id, id)))[0].status;
+const trip = async (orderId: number) => (await db.select().from(deliveries).where(eq(deliveries.orderId, orderId))).at(-1)!;
+const DRIVER = { name: "Ali", phone: "+60123456789", plate: "WXY 1234" };
+const say = (ref: string, s: CourierState["status"], extra: Partial<CourierState> = {}) => applyCourierState(db, "mock", { ref, status: s, driver: DRIVER, ...extra });
+
+describe("checkout with courier pricing", () => {
+  it("charges the courier's price for the pin and records the distance", async () => {
+    const quote = await mockCourier.quote({ from: { lat: 3.139, lng: 101.6869, address: "" }, to: NEAR, serviceType: "MOTORCYCLE", lang: "zh" });
+    const { order } = await placeOrder(db, "kaisen", send({ shownFeeCents: quote.feeCents }), NOW, mockCourier);
+    expect(order.deliveryFeeCents).toBe(quote.feeCents);
+    expect(order.totalCents).toBe(10400 + quote.feeCents);
+    expect(order.distanceM).toBe(quote.distanceM);
+    expect(order.deliveryMethod).toBe("lalamove");
+  });
+
+  it("needs a pin, refuses addresses beyond the limit, and takes no cash", async () => {
+    expect(await code(() => placeOrder(db, "kaisen", send({ lat: null, lng: null }), NOW, mockCourier))).toBe("pin_required");
+    expect(await code(() => placeOrder(db, "kaisen", send({ ...FAR }), NOW, mockCourier))).toBe("too_far");
+    expect(await code(() => placeOrder(db, "kaisen", send({ payMethod: "cash" }), NOW, mockCourier))).toBe("cash_off");
+    expect(await code(() => placeOrder(db, "kaisen", send({ fulfil: "pickup", slot: "12:00-14:00", payMethod: "cash" }), NOW, mockCourier))).toBe("cash_off");
+    expect(await db.select().from(orders)).toHaveLength(0);
+  });
+
+  it("refuses to charge a fee other than the one shown, and says the new one", async () => {
+    let err: OrderError | undefined;
+    await placeOrder(db, "kaisen", send({ shownFeeCents: 100 }), NOW, mockCourier).catch((e) => { err = e; });
+    expect(err?.code).toBe("fee_changed");
+    expect(err?.detail.feeCents).toBeGreaterThan(100);
+    expect(await db.select().from(orders)).toHaveLength(0);
+  });
+
+  it("waives the fee over the free-delivery threshold and tells the customer when the courier is down", async () => {
+    const free = await placeOrder(db, "kaisen", send({ items: [{ productId: P[3], qty: 2 }], shownFeeCents: 0 }), NOW, mockCourier);
+    expect(free.order.deliveryFeeCents).toBe(0);
+    const down: CourierProvider = { ...mockCourier, quote: async () => { throw new CourierError("unavailable"); } };
+    expect(await code(() => placeOrder(db, "kaisen", send(), NOW, down))).toBe("courier_unavailable");
+  });
+});
+
+describe("calling a driver", () => {
+  it("books once, follows the driver to delivered, and completes the order", async () => {
+    const o = await paid();
+    const d = await bookCourier(db, storeId, o.id, staffId, {}, mockCourier);
+    expect(d).toMatchObject({ status: "assigning", provider: "mock", serviceType: "MOTORCYCLE" });
+    expect(await status(o.id)).toBe("ready");
+    expect(await code(() => bookCourier(db, storeId, o.id, staffId, {}, mockCourier))).toBe("courier_active");
+
+    await say(d.ref, "on_going");
+    expect(await status(o.id)).toBe("ready");
+    expect((await trip(o.id)).driverName).toBe("Ali");
+    await say(d.ref, "picked_up");
+    expect(await status(o.id)).toBe("out_for_delivery");
+    await say(d.ref, "completed");
+    expect(await status(o.id)).toBe("completed");
+    // A late or repeated notification changes nothing.
+    expect(await say(d.ref, "on_going")).toBe("ignored");
+    expect(await status(o.id)).toBe("completed");
+    const [view] = await listOrders(db, storeId, { ids: [o.id] });
+    expect(view.courier?.status).toBe("completed");
+    expect(view.deliveryCostCents).toBe(d.feeCents);
+  });
+
+  it("leaves the order packed when the driver falls through, and lets staff call again", async () => {
+    const o = await paid();
+    const first = await bookCourier(db, storeId, o.id, staffId, {}, mockCourier);
+    await say(first.ref, "on_going");
+    await say(first.ref, "rejected");
+    expect(await status(o.id)).toBe("ready");
+    const second = await bookCourier(db, storeId, o.id, staffId, { serviceType: "CAR" }, mockCourier);
+    expect(second.ref).not.toBe(first.ref);
+    expect(second.feeCents).toBeGreaterThan(first.feeCents);
+    await say(second.ref, "expired");
+    expect(await status(o.id)).toBe("ready");
+  });
+
+  it("only calls for paid delivery orders that have a pin, and books nothing when the courier refuses", async () => {
+    const unpaid = (await placeOrder(db, "kaisen", send(), NOW, mockCourier)).order;
+    expect(await code(() => bookCourier(db, storeId, unpaid.id, staffId, {}, mockCourier))).toBe("bad_status");
+    const pickup = await paid({ fulfil: "pickup", slot: "12:00-14:00" });
+    expect(await code(() => bookCourier(db, storeId, pickup.id, staffId, {}, mockCourier))).toBe("bad_status");
+    const o = await paid();
+    const broke: CourierProvider = { ...mockCourier, book: async () => { throw new CourierError("no_credit"); } };
+    expect(await code(() => bookCourier(db, storeId, o.id, staffId, {}, broke))).toBe("courier_no_credit");
+    expect(await db.select().from(deliveries)).toHaveLength(0);
+    expect(await status(o.id)).toBe("confirmed");
+  });
+
+  it("adds a tip while waiting and calls the driver off", async () => {
+    const o = await paid();
+    const d = await bookCourier(db, storeId, o.id, staffId, {}, mockCourier);
+    await tipCourier(db, storeId, o.id, 200, staffId);
+    expect((await trip(o.id)).tipCents).toBe(200);
+    expect(await code(() => tipCourier(db, storeId, o.id, 200, staffId))).toBe("bad_status");
+    await cancelCourier(db, storeId, o.id, staffId);
+    expect((await trip(o.id)).status).toBe("canceled");
+    expect(await status(o.id)).toBe("ready");
+    expect(await say(d.ref, "on_going")).toBe("ignored");
+    expect(await code(() => cancelCourier(db, storeId, o.id, staffId))).toBe("bad_status");
+  });
+
+  it("calls the driver off when the order is cancelled", async () => {
+    const o = await paid();
+    await bookCourier(db, storeId, o.id, staffId, {}, mockCourier);
+    await cancelOrderAndCourier(db, storeId, o.id, staffId, { reason: "customer asked" });
+    expect(await status(o.id)).toBe("cancelled");
+    expect((await trip(o.id)).status).toBe("canceled");
+  });
+
+  it("keeps a returned order out of 'delivered' when the courier closes the trip later", async () => {
+    const o = await paid();
+    const d = await bookCourier(db, storeId, o.id, staffId, {}, mockCourier);
+    await say(d.ref, "on_going");
+    await say(d.ref, "picked_up");
+    await returnToStore(db, storeId, o.id, staffId);
+    expect(await status(o.id)).toBe("ready");
+    expect((await trip(o.id)).status).toBe("returned");
+    expect(await say(d.ref, "completed")).toBe("ignored");
+    expect(await status(o.id)).toBe("ready");
+  });
+});
+
+describe("courier notifications and the day's delivery money", () => {
+  it("accepts only signed notifications", async () => {
+    const o = await paid();
+    const d = await bookCourier(db, storeId, o.id, staffId, {}, mockCourier);
+    const body = JSON.stringify({ ref: d.ref, status: "on_going", driver: DRIVER });
+    expect(await processCourierWebhook(db, "mock", body, new Headers({ "x-mock-signature": "nope" }), "")).toMatchObject({ http: 401 });
+    expect((await trip(o.id)).status).toBe("assigning");
+    expect(await processCourierWebhook(db, "mock", body, new Headers({ "x-mock-signature": signMockCourier(body) }), "")).toEqual({ http: 200, result: "applied" });
+    expect((await trip(o.id)).status).toBe("on_going");
+    expect(await processCourierWebhook(db, "nobody", body, new Headers(), "")).toMatchObject({ http: 404 });
+    const other = JSON.stringify({ ref: "mock_unknown", status: "completed" });
+    expect(await processCourierWebhook(db, "mock", other, new Headers({ "x-mock-signature": signMockCourier(other) }), "")).toEqual({ http: 200, result: "unknown_ref" });
+  });
+
+  it("sets delivery fees collected against what the trips cost", async () => {
+    const a = await paid();
+    const b = await paid();
+    const c = await paid();
+    const da = await bookCourier(db, storeId, a.id, staffId, {}, mockCourier);
+    await say(da.ref, "on_going"); await say(da.ref, "picked_up"); await say(da.ref, "completed");
+    // b: the first driver is called off before coming (free), the second one delivers with a tip.
+    await bookCourier(db, storeId, b.id, staffId, {}, mockCourier);
+    await cancelCourier(db, storeId, b.id, staffId);
+    const db2 = await bookCourier(db, storeId, b.id, staffId, {}, mockCourier);
+    await tipCourier(db, storeId, b.id, 300, staffId);
+    await say(db2.ref, "on_going");
+    const today = new Date().toISOString().slice(0, 10);
+    const close = await dayClose(db, storeId, today, "UTC");
+    // c was never sent, so it is not part of the day's courier money.
+    expect(c.deliveryFeeCents).toBeGreaterThan(0);
+    expect(close.deliveryFeesCents).toBe(a.deliveryFeeCents + b.deliveryFeeCents);
+    expect(close.courierCostCents).toBe(da.feeCents + db2.feeCents + 300);
+    expect(close.courierRows.map((r) => [r.orderCode, r.trips])).toEqual([[a.code, 1], [b.code, 1]]);
+  });
+});

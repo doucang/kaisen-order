@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, ilike, inArray, like, lt, or, sql } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { auditLog, customers, orderItems, orders, payments, staff, type OrderStatus } from "@/db/schema";
+import { auditLog, customers, deliveries, orderItems, orders, payments, staff, type OrderStatus } from "@/db/schema";
 import { PREP_STATUSES, type Order } from "./orders";
 import { localDayRange } from "./time";
 
@@ -13,6 +13,8 @@ export interface OrderView extends Order {
   /** Still to collect. A refund never turns into a debt. */
   owedCents: number;
   noShowCount: number;
+  /** The newest courier booking, if a driver was ever called. */
+  courier: typeof deliveries.$inferSelect | null;
 }
 
 export const OPEN_STATUSES: OrderStatus[] = ["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery", "refund_due"];
@@ -28,19 +30,22 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
     ? await db.select({ id: customers.id, n: customers.noShowCount }).from(customers).where(inArray(customers.id, custIds)) : [];
   const sum = (orderId: number, kind: "charge" | "refund") => paid.find((p) => p.orderId === orderId && p.kind === kind)?.n ?? 0;
   const noShow = new Map(cust.map((c) => [c.id, c.n]));
+  const booked = await db.select().from(deliveries).where(inArray(deliveries.orderId, ids)).orderBy(asc(deliveries.id));
+  const courier = new Map(booked.map((d) => [d.orderId, d]));
   return rows.map((o) => {
     const charged = sum(o.id, "charge");
     const refunded = -sum(o.id, "refund");
     return {
       ...o, items: items.filter((i) => i.orderId === o.id),
       paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0),
-      noShowCount: o.customerId ? noShow.get(o.customerId) ?? 0 : 0,
+      noShowCount: o.customerId ? noShow.get(o.customerId) ?? 0 : 0, courier: courier.get(o.id) ?? null,
     };
   });
 }
 
-export async function listOrders(db: DB, storeId: number, f: { statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; slot?: string; search?: string; limit?: number }): Promise<OrderView[]> {
+export async function listOrders(db: DB, storeId: number, f: { ids?: number[]; statuses?: OrderStatus[]; fulfilDate?: string; fulfil?: "delivery" | "pickup"; slot?: string; search?: string; limit?: number }): Promise<OrderView[]> {
   const conds = [eq(orders.storeId, storeId)];
+  if (f.ids) conds.push(inArray(orders.id, f.ids.length ? f.ids : [-1]));
   if (f.slot) conds.push(eq(orders.slot, f.slot));
   if (f.search?.trim()) {
     // Order code, customer name, or any run of digits from the phone number.
@@ -97,6 +102,9 @@ export interface DayClose {
   refundOnlineCents: number; refundCashCents: number; refundCreditCents: number;
   cashRows: { orderCode: string; amountCents: number; staffName: string | null; at: Date; kind: string }[];
   countedCents: number | null;
+  /** Courier trips called on this day: what they cost, against the delivery fees those orders paid. */
+  deliveryFeesCents: number; courierCostCents: number;
+  courierRows: { orderCode: string; feeCents: number; costCents: number; trips: number }[];
 }
 
 /** Money received and returned on one store-local day, by route. */
@@ -108,7 +116,7 @@ export async function dayClose(db: DB, storeId: number, date: string, timeZone: 
   }).from(payments).innerJoin(orders, eq(orders.id, payments.orderId)).leftJoin(staff, eq(staff.id, payments.staffId))
     .where(and(eq(payments.storeId, storeId), eq(payments.status, "succeeded"), gte(payments.settledAt, from), lt(payments.settledAt, to)))
     .orderBy(asc(payments.settledAt));
-  const d: DayClose = { onlineCents: 0, onlineFeeCents: 0, cashCents: 0, refundOnlineCents: 0, refundCashCents: 0, refundCreditCents: 0, cashRows: [], countedCents: null };
+  const d: DayClose = { onlineCents: 0, onlineFeeCents: 0, cashCents: 0, refundOnlineCents: 0, refundCashCents: 0, refundCreditCents: 0, cashRows: [], countedCents: null, deliveryFeesCents: 0, courierCostCents: 0, courierRows: [] };
   for (const r of rows) {
     if (r.kind === "charge" && r.method === "online") { d.onlineCents += r.amountCents; d.onlineFeeCents += r.feeCents; }
     else if (r.kind === "charge") d.cashCents += r.amountCents;
@@ -116,6 +124,21 @@ export async function dayClose(db: DB, storeId: number, date: string, timeZone: 
     else if (r.method === "cash") d.refundCashCents += -r.amountCents;
     else d.refundCreditCents += -r.amountCents;
     if (r.method === "cash") d.cashRows.push({ orderCode: r.orderCode, amountCents: r.amountCents, staffName: r.staffName, at: r.at!, kind: r.kind });
+  }
+  // Courier trips are counted on the day they were called, which is the day the courier's wallet was charged.
+  // A call that was cancelled before the driver collected costs nothing, so only trips that ran count.
+  const ran = sql`${deliveries.status} in ('on_going','picked_up','completed','returned')`;
+  const trips = await db.select({
+    orderCode: orders.code, feeCents: orders.deliveryFeeCents,
+    costCents: sql<number>`coalesce(sum(${deliveries.feeCents} + ${deliveries.tipCents}) filter (where ${ran}), 0)::int`,
+    trips: sql<number>`(count(*) filter (where ${ran}))::int`,
+  }).from(deliveries).innerJoin(orders, eq(orders.id, deliveries.orderId))
+    .where(and(eq(deliveries.storeId, storeId), gte(deliveries.createdAt, from), lt(deliveries.createdAt, to)))
+    .groupBy(orders.id, orders.code, orders.deliveryFeeCents).orderBy(asc(orders.id));
+  for (const t of trips) {
+    if (!t.trips) continue;
+    d.deliveryFeesCents += t.feeCents; d.courierCostCents += t.costCents;
+    d.courierRows.push(t);
   }
   const [count] = await db.select().from(auditLog)
     .where(and(eq(auditLog.storeId, storeId), eq(auditLog.action, "cash_count"), sql`${auditLog.detail}->>'date' = ${date}`))

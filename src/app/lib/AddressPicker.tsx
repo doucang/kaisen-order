@@ -5,17 +5,18 @@ import { loadMaps, MAPS_FAILED, mapsBroken, postcodeAt } from "./maps";
 
 export interface Place { address: string; postcode: string; lat: number | null; lng: number | null; placeId: string }
 export interface MapsConfig { key: string; mapId: string; center: { lat: number; lng: number } }
-interface Texts { label: string; placeholder: string; myLocation: string; locating: string; locateFail: string; located: string; pickHint: string }
+interface Texts { label: string; placeholder: string; myLocation: string; locating: string; locateFail: string; located: string; pickHint: string; locatedPlain: string; pinned: string }
 interface Suggestion { id: string; main: string; secondary: string; pick: () => Promise<Partial<Place>> }
 
 /**
  * The delivery address. With a Google Maps key the customer types a few
  * letters, picks from Google's list and can drag the pin to the door; the
  * postcode comes back with the place, so the delivery zone and fee follow.
- * Without a key, or if Google fails, it is an ordinary text field.
+ * Without a key, or if Google fails, it is an ordinary text field; when the
+ * order needs a position anyway (needPin), the phone's own location gives one.
  */
-export default function AddressPicker({ id, maps, lang, value, onChange, texts }: {
-  id: string; maps: MapsConfig | null; lang: Lang; value: Place; onChange: (patch: Partial<Place>) => void; texts: Texts;
+export default function AddressPicker({ id, maps, lang, value, onChange, texts, needPin = false }: {
+  id: string; maps: MapsConfig | null; lang: Lang; value: Place; onChange: (patch: Partial<Place>) => void; texts: Texts; needPin?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const [list, setList] = useState<Suggestion[]>([]);
@@ -81,8 +82,8 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts }
   };
 
   const typed = (text: string) => {
-    // Text changed by hand no longer matches the pin.
-    onChange({ address: text, lat: null, lng: null, placeId: "" });
+    // Text changed by hand no longer matches a pin Google placed. A pin taken from the phone does not depend on the text.
+    onChange(on ? { address: text, lat: null, lng: null, placeId: "" } : { address: text });
     setNote("");
     if (timer.current) clearTimeout(timer.current);
     if (!on) return;
@@ -110,11 +111,16 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts }
   };
 
   const here = () => {
-    if (!maps || !navigator.geolocation) return setNote(texts.locateFail);
+    if (!navigator.geolocation) return setNote(texts.locateFail);
     setBusy("here");
     setNote("");
     navigator.geolocation.getCurrentPosition(async (pos) => {
       const at = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      if (!on || !maps) {
+        onChange({ ...at, placeId: "" });
+        setNote(texts.locatedPlain);
+        return setBusy("");
+      }
       try {
         const found = await postcodeAt(await loadMaps(maps.key, lang), at);
         onChange({ ...at, placeId: "", ...(found.postcode ? { postcode: found.postcode } : {}), ...(value.address.trim() ? {} : { address: found.address.slice(0, 300) }) });
@@ -207,13 +213,14 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts }
           <div className="by" translate="no">Google Maps</div>
         </div>
       )}
-      {on && (
+      {(on || needPin) && (
         <button type="button" className="link" disabled={busy === "here"} onClick={here}>
           {busy === "here" ? texts.locating : texts.myLocation}
         </button>
       )}
       {showMap && <div className="pinmap" ref={mapEl} aria-label="map" />}
       {note ? <p className="note" role="status">{note}</p>
+        : !on && needPin && lat != null ? <p className="note">{texts.pinned}</p>
         : on && value.address.trim().length >= 6 && lat == null && !open && <p className="note">{texts.pickHint}</p>}
     </div>
   );

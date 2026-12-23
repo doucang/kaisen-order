@@ -10,9 +10,12 @@ import { fmtDate, fmtTime } from "@/i18n";
 import { requireStaff } from "../lib/session";
 import ConfirmButton from "../lib/ConfirmButton";
 import Live from "../lib/Live";
-import { actBatchClose, actBatchNew, actCashCount, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotReady, actStockAll, logout } from "./actions";
-import { CATEGORY_ZH, ERR_ZH } from "./labels";
-import OrderCard from "./OrderCard";
+import { deliveryConf, VEHICLES } from "@/core/courier";
+import { syncCouriers } from "@/core/delivery";
+import { activeCourierName, isCourierTest } from "@/delivery";
+import { actBatchClose, actBatchNew, actCashCount, actDelivery, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotBook, actSlotReady, actStockAll, logout } from "./actions";
+import { CATEGORY_ZH, ERR_ZH, VEHICLE_ZH } from "./labels";
+import OrderCard, { type CourierUi } from "./OrderCard";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "店里后台" };
@@ -28,12 +31,20 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
   await expireHolds(db);
   const [store] = await db.select().from(stores).where(eq(stores.id, session.storeId));
   const s = store.settings;
-  const today = localParts(new Date(), s.timezone).date;
+  const now = new Date();
+  const today = localParts(now, s.timezone).date;
   const money = (c: number) => formatMoney(c, s.currency);
+  // Catch up on drivers whose notifications did not arrive. Never lets a courier outage break the page.
+  if (tab === "orders") await syncCouriers(db, store.id).catch((e) => console.warn("courier sync failed", e));
   const [{ n: toConfirm }] = await db.select({ n: sql<number>`count(*)::int` }).from(orders)
     .where(and(eq(orders.storeId, store.id), inArray(orders.status, ["pending_confirm", "refund_due"])));
-  const [{ n: todayCount }] = await db.select({ n: sql<number>`count(*)::int` }).from(orders)
-    .where(and(eq(orders.storeId, store.id), eq(orders.fulfilDate, today), inArray(orders.status, ["confirmed", "ready", "out_for_delivery", "completed"])));
+  // Packed delivery orders whose driver fell through also wait on staff.
+  const packed = await listOrders(db, store.id, { statuses: ["ready"], fulfil: "delivery" });
+  const noDriver = packed.filter((o) => o.courier && ["canceled", "rejected", "expired"].includes(o.courier.status)).length;
+  const todo = toConfirm + noDriver;
+  // Paid orders not packed yet. A rise in this number is a new order: the page beeps.
+  const [{ n: toPack }] = await db.select({ n: sql<number>`count(*)::int` }).from(orders)
+    .where(and(eq(orders.storeId, store.id), eq(orders.status, "confirmed")));
   const close = await dayClose(db, store.id, today, s.timezone);
   const err = one(sp.err);
   return (
@@ -46,8 +57,8 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
       <main className="wrap">
         {err && <p className="banner" role="alert">{ERR_ZH[err] ?? "没有成功，请再试一次。"}</p>}
         <div className="figs">
-          <Link className="fig" href="/admin?f=todo" prefetch={false} style={{ textDecoration: "none" }}><b style={toConfirm ? { color: "var(--red)" } : {}}>{toConfirm}</b><span>待你处理</span></Link>
-          <div className="fig"><b>{todayCount}</b><span>今天的单</span></div>
+          <Link className="fig" href="/admin?f=todo" prefetch={false} style={{ textDecoration: "none" }}><b style={todo ? { color: "var(--red)" } : {}}>{todo}</b><span>待你处理</span></Link>
+          <Link className="fig" href="/admin?tab=prep" prefetch={false} style={{ textDecoration: "none" }}><b>{toPack}</b><span>待备货</span></Link>
           <div className="fig"><b>{money(close.onlineCents + close.cashCents)}</b><span>今天已收</span></div>
         </div>
         <form action={actPause} style={{ marginBottom: 12 }}>
@@ -55,8 +66,8 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
           <input type="hidden" name="paused" value={s.sameDayPaused ? "0" : "1"} />
           <button className={`btn block ${s.sameDayPaused ? "pri" : ""}`}>{s.sameDayPaused ? "当天单已暂停，点这里恢复接单" : "暂停接当天单"}</button>
         </form>
-        {(tab === "orders" || tab === "prep") && <Live everyMs={20000} waiting={toConfirm} />}
-        {tab === "orders" && <Orders db={db} store={store} today={today} f={one(sp.f) || "todo"} q={one(sp.q).slice(0, 40)} />}
+        {(tab === "orders" || tab === "prep") && <Live everyMs={20000} waiting={todo + toPack} />}
+        {tab === "orders" && <Orders db={db} store={store} today={today} f={one(sp.f) || "todo"} q={one(sp.q).slice(0, 40)} now={now.getTime()} />}
         {tab === "prep" && <Prep db={db} store={store} today={today} date={one(sp.d)} />}
         {tab === "cash" && <Cash db={db} store={store} today={today} date={one(sp.d)} />}
         {tab === "settings" && <Settings db={db} store={store} owner={session.role === "owner"} />}
@@ -69,9 +80,11 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机" } as const;
+const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机（已停用）" } as const;
 
-async function Orders({ db, store, today, f, q }: { db: DB; store: Store; today: string; f: string; q: string }) {
+async function Orders({ db, store, today, f, q, now }: { db: DB; store: Store; today: string; f: string; q: string; now: number }) {
+  const conf = deliveryConf(store.settings);
+  const courier: CourierUi = { vehicles: [...new Set([conf.serviceType, ...VEHICLES])], vehicle: conf.serviceType, test: isCourierTest(), now };
   const filters: Record<string, { label: string; q: Parameters<typeof listOrders>[2] }> = {
     todo: { label: "没做完的", q: { statuses: OPEN_STATUSES } },
     today: { label: "今天", q: { fulfilDate: today } },
@@ -81,8 +94,9 @@ async function Orders({ db, store, today, f, q }: { db: DB; store: Store; today:
   const cur = filters[f] ? f : "todo";
   // Searching looks through every order, whatever tab was open.
   const list = await listOrders(db, store.id, q ? { search: q, limit: 40 } : filters[cur].q);
-  const rank = (st: OrderStatus) => (st === "pending_confirm" || st === "refund_due" ? 0 : 1);
-  if (!q && cur === "todo") list.sort((a, b) => rank(a.status) - rank(b.status));
+  const rank = (o: (typeof list)[number]) => (o.status === "pending_confirm" || o.status === "refund_due"
+    || (o.status === "ready" && !!o.courier && ["canceled", "rejected", "expired"].includes(o.courier.status)) ? 0 : 1);
+  if (!q && cur === "todo") list.sort((a, b) => rank(a) - rank(b));
   if (q || cur === "done") list.sort((a, b) => b.id - a.id);
   const back = q ? `/admin?q=${encodeURIComponent(q)}` : `/admin?f=${cur}`;
   return (
@@ -97,7 +111,7 @@ async function Orders({ db, store, today, f, q }: { db: DB; store: Store; today:
         </div>
       )}
       {list.length === 0 && <p className="note">{q ? "没有找到。可以只输单号后几位，或电话的后四位。" : "这里没有订单。"}</p>}
-      {list.map((o) => <OrderCard key={o.id} o={o} back={back} currency={store.settings.currency} />)}
+      {list.map((o) => <OrderCard key={o.id} o={o} back={back} currency={store.settings.currency} courier={courier} />)}
     </>
   );
 }
@@ -112,11 +126,18 @@ async function Prep({ db, store, today, date }: { db: DB; store: Store; today: s
   const rows = await prepList(db, store.id, d);
   const keys = [...new Set(rows.flatMap((r) => Object.keys(r.bySlot)))].sort();
   const head = (k: string) => `${k.startsWith("delivery") ? "配送" : "自取"} ${k.split("|")[1]}`;
+  const cash = !!store.settings.acceptCash || rows.some((r) => r.unconfirmed > 0);
   const active = await listOrders(db, store.id, { fulfilDate: d, statuses: ["confirmed", "ready", "out_for_delivery"] });
   const slots = [...new Set(active.map((o) => `${o.fulfil}|${o.slot}`))].sort().map((key) => {
     const mine = active.filter((o) => `${o.fulfil}|${o.slot}` === key);
-    return { key, fulfil: mine[0].fulfil, slot: mine[0].slot, total: mine.length, waiting: mine.filter((o) => o.status === "confirmed").length };
+    const toCall = mine.filter((o) => o.fulfil === "delivery" && o.status !== "out_for_delivery" && o.lat != null && o.lng != null
+      && !(o.courier && ["assigning", "on_going", "picked_up"].includes(o.courier.status))).length;
+    return { key, fulfil: mine[0].fulfil, slot: mine[0].slot, total: mine.length, waiting: mine.filter((o) => o.status === "confirmed").length, toCall };
   });
+  const slotFields = (x: { fulfil: string; slot: string }) => (<>
+    <input type="hidden" name="back" value={`/admin?tab=prep&d=${d}`} /><input type="hidden" name="date" value={d} />
+    <input type="hidden" name="fulfil" value={x.fulfil} /><input type="hidden" name="slot" value={x.slot} />
+  </>);
   return (
     <>
       <div className="chips">
@@ -126,11 +147,11 @@ async function Prep({ db, store, today, date }: { db: DB; store: Store; today: s
       {rows.length === 0 ? <p className="note">这一天还没有订单。</p> : (
         <div style={{ overflowX: "auto" }}>
           <table>
-            <thead><tr><th>商品</th><th className="n">已订上</th>{keys.map((k) => <th key={k} className="n">{head(k)}</th>)}<th className="n">现金未确认</th></tr></thead>
+            <thead><tr><th>商品</th><th className="n">已订上</th>{keys.map((k) => <th key={k} className="n">{head(k)}</th>)}{cash && <th className="n">现金未确认</th>}</tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.productId}><td>{r.nameZh}</td><td className="n"><b>{r.confirmed}</b></td>
-                  {keys.map((k) => <td key={k} className="n">{r.bySlot[k] ?? ""}</td>)}<td className="n">{r.unconfirmed || ""}</td></tr>
+                  {keys.map((k) => <td key={k} className="n">{r.bySlot[k] ?? ""}</td>)}{cash && <td className="n">{r.unconfirmed || ""}</td>}</tr>
               ))}
             </tbody>
           </table>
@@ -138,15 +159,23 @@ async function Prep({ db, store, today, date }: { db: DB; store: Store; today: s
       )}
       {slots.length > 0 && <h3 style={{ marginTop: 18 }}>按时段出货</h3>}
       {slots.map((x) => (
-        <form action={actSlotReady} className="panel" key={x.key} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <input type="hidden" name="back" value={`/admin?tab=prep&d=${d}`} /><input type="hidden" name="date" value={d} />
-          <input type="hidden" name="fulfil" value={x.fulfil} /><input type="hidden" name="slot" value={x.slot} />
+        <div className="panel" key={x.key} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <div style={{ marginRight: "auto" }}><b>{x.fulfil === "delivery" ? "配送" : "自取"} {x.slot}</b>
-            <div className="note">共 {x.total} 单，待备 {x.waiting} 单{x.total - x.waiting > 0 ? `，已备好 ${x.total - x.waiting} 单` : ""}</div></div>
-          {x.waiting > 0 ? <ConfirmButton className="btn pri" ask={`${x.slot} 这个时段的 ${x.waiting} 单都备好了吗？`}>这 {x.waiting} 单都备好了</ConfirmButton> : <span className="tag ok">都备好了</span>}
-        </form>
+            <div className="note">共 {x.total} 单，待备 {x.waiting} 单{x.total - x.waiting > 0 ? `，已备好 ${x.total - x.waiting} 单` : ""}{x.fulfil === "delivery" ? `，还没叫车 ${x.toCall} 单` : ""}</div></div>
+          {x.toCall > 0 && (
+            <form action={actSlotBook}>{slotFields(x)}
+              <ConfirmButton className="btn pri" ask={`${x.slot} 这个时段的 ${x.toCall} 单都备好了吗？确定后会一次叫 ${x.toCall} 辆车。`}>都备好了，{x.toCall} 单一起叫车</ConfirmButton>
+            </form>
+          )}
+          {x.waiting > 0 && (
+            <form action={actSlotReady}>{slotFields(x)}
+              <ConfirmButton className={`btn ${x.fulfil === "delivery" ? "" : "pri"}`} ask={`${x.slot} 这个时段的 ${x.waiting} 单都备好了吗？`}>{x.fulfil === "delivery" ? "只标记备好，先不叫车" : `这 ${x.waiting} 单都备好了`}</ConfirmButton>
+            </form>
+          )}
+          {x.waiting === 0 && x.toCall === 0 && <span className="tag ok">{x.fulfil === "delivery" ? "都叫车了" : "都备好了"}</span>}
+        </div>
       ))}
-      <p className="note" style={{ marginTop: 10 }}>“已订上”是已付款或店员已确认的单。“现金未确认”的还没占名额，确认后才会加进来。</p>
+      <p className="note" style={{ marginTop: 10 }}>{cash ? "“已订上”是已付款或店员已确认的单。“现金未确认”的还没占名额，确认后才会加进来。" : "“已订上”是已经付款成功的单。配送单备好后，在订单页按“备好了，叫车”。"}</p>
     </>
   );
 }
@@ -157,10 +186,14 @@ async function Cash({ db, store, today, date }: { db: DB; store: Store; today: s
   const c = await dayClose(db, store.id, d, s.timezone);
   const money = (x: number) => formatMoney(x, s.currency);
   const drawer = c.cashCents - c.refundCashCents;
+  // Cash lines only appear for a store that takes cash, or on a day that had some.
+  const cash = !!s.acceptCash || c.cashRows.length > 0 || c.countedCents != null;
   const rows: [string, string][] = [
     ["线上收款", money(c.onlineCents)], ["其中手续费", money(c.onlineFeeCents)], ["线上原路退回", money(c.refundOnlineCents)],
-    ["现金收款", money(c.cashCents)], ["退现金", money(c.refundCashCents)], ["记作店内余额", money(c.refundCreditCents)],
+    ...(cash ? [["现金收款", money(c.cashCents)], ["退现金", money(c.refundCashCents)]] as [string, string][] : []),
+    ...(cash || c.refundCreditCents > 0 ? [["记作店内余额", money(c.refundCreditCents)]] as [string, string][] : []),
   ];
+  const gap = c.deliveryFeesCents - c.courierCostCents;
   return (
     <>
       <div className="chips">
@@ -168,20 +201,41 @@ async function Cash({ db, store, today, date }: { db: DB; store: Store; today: s
       </div>
       <h2>{fmtDate("zh", d)} 对账</h2>
       <table><tbody>{rows.map(([k, v]) => <tr key={k}><td>{k}</td><td className="n">{v}</td></tr>)}
-        <tr><td><b>抽屉里应该有的现金</b></td><td className="n"><b>{money(drawer)}</b></td></tr>
+        <tr><td><b>线上净收</b></td><td className="n"><b>{money(c.onlineCents - c.refundOnlineCents)}</b></td></tr>
+        {cash && <tr><td><b>抽屉里应该有的现金</b></td><td className="n"><b>{money(drawer)}</b></td></tr>}
         {c.countedCents != null && <tr><td>实点现金</td><td className="n">{money(c.countedCents)}（{c.countedCents === drawer ? "对上了" : `差 ${money(c.countedCents - drawer)}`}）</td></tr>}
       </tbody></table>
-      <form action={actCashCount} className="rowform" style={{ marginTop: 12 }}>
-        <input type="hidden" name="back" value={`/admin?tab=cash&d=${d}`} /><input type="hidden" name="date" value={d} />
-        <label>收工时实点现金（{s.currency}）<input name="counted" type="number" step="0.01" min="0" required /></label>
-        <button className="btn sm">记下来</button>
-      </form>
-      <h3 style={{ marginTop: 20 }}>现金明细</h3>
-      {c.cashRows.length === 0 ? <p className="note">这一天没有现金进出。</p> : (
-        <table><thead><tr><th>时间</th><th>订单</th><th>谁收的</th><th className="n">金额</th></tr></thead>
-          <tbody>{c.cashRows.map((r, i) => <tr key={i}><td>{fmtTime(r.at, s.timezone)}</td><td>{r.orderCode}</td><td>{r.staffName ?? ""}</td><td className="n">{money(r.amountCents)}</td></tr>)}</tbody>
+      {cash && (
+        <form action={actCashCount} className="rowform" style={{ marginTop: 12 }}>
+          <input type="hidden" name="back" value={`/admin?tab=cash&d=${d}`} /><input type="hidden" name="date" value={d} />
+          <label>收工时实点现金（{s.currency}）<input name="counted" type="number" step="0.01" min="0" required /></label>
+          <button className="btn sm">记下来</button>
+        </form>
+      )}
+
+      <h3 style={{ marginTop: 20 }}>配送：收的运费和叫车花的钱</h3>
+      <p className="note">按这一天叫的车算，只算司机真的来了的趟数；叫了又取消的不花钱。车费从 Lalamove 钱包里扣，可以和 Lalamove 后台当天的记录对一下。</p>
+      <table><tbody>
+        <tr><td>这些单客人付的运费</td><td className="n">{money(c.deliveryFeesCents)}</td></tr>
+        <tr><td>叫车花的钱（含小费）</td><td className="n">{money(c.courierCostCents)}</td></tr>
+        <tr><td><b>{gap >= 0 ? "运费多出来" : "店里贴的运费"}</b></td><td className="n"><b>{money(Math.abs(gap))}</b></td></tr>
+      </tbody></table>
+      {c.courierRows.length > 0 && (
+        <table style={{ marginTop: 8 }}><thead><tr><th>订单</th><th className="n">客人付</th><th className="n">车费</th><th className="n">趟数</th></tr></thead>
+          <tbody>{c.courierRows.map((r) => (
+            <tr key={r.orderCode}><td>{r.orderCode}</td><td className="n">{money(r.feeCents)}</td><td className="n">{money(r.costCents)}</td><td className="n">{r.trips > 1 ? <b>{r.trips}</b> : r.trips || ""}</td></tr>
+          ))}</tbody>
         </table>
       )}
+
+      {cash && <>
+        <h3 style={{ marginTop: 20 }}>现金明细</h3>
+        {c.cashRows.length === 0 ? <p className="note">这一天没有现金进出。</p> : (
+          <table><thead><tr><th>时间</th><th>订单</th><th>谁收的</th><th className="n">金额</th></tr></thead>
+            <tbody>{c.cashRows.map((r, i) => <tr key={i}><td>{fmtTime(r.at, s.timezone)}</td><td>{r.orderCode}</td><td>{r.staffName ?? ""}</td><td className="n">{money(r.amountCents)}</td></tr>)}</tbody>
+          </table>
+        )}
+      </>}
       <p className="note" style={{ marginTop: 10 }}>线上收款按付款成功的时间算在当天。收款公司的到账日和实际到账金额，等定了收款公司后加进来核对。</p>
     </>
   );
@@ -192,8 +246,10 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
   const list = await db.select().from(products).where(eq(products.storeId, store.id)).orderBy(asc(products.sort), asc(products.id));
   const open = await db.select().from(batches).where(and(eq(batches.storeId, store.id), eq(batches.status, "open"))).orderBy(desc(batches.id));
   const items = open.length ? await db.select().from(batchItems).where(inArray(batchItems.batchId, open.map((b) => b.id))) : [];
-  const people = owner ? await db.select({ id: staff.id, name: staff.name, role: staff.role }).from(staff)
-    .where(and(eq(staff.storeId, store.id), eq(staff.active, true))).orderBy(asc(staff.id)) : [];
+  const people = owner ? (await db.select({ id: staff.id, name: staff.name, role: staff.role }).from(staff)
+    .where(and(eq(staff.storeId, store.id), eq(staff.active, true))).orderBy(asc(staff.id))).filter((m) => m.role !== "driver") : [];
+  const dc = deliveryConf(s);
+  const set = !!s.delivery?.pickup?.address;
   const back = <input type="hidden" name="back" value="/admin?tab=settings" />;
   const rm = (c: number | null) => (c == null ? "" : String(c / 100));
   return (
@@ -267,7 +323,25 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
           </details>
         ))}
 
-        <h2 style={{ marginTop: 28 }}>接单和配送规则</h2>
+        <h2 style={{ marginTop: 28 }}>配送（Lalamove）</h2>
+        {!set && <p className="banner">还没填司机来取货的地址。填好之前，运费是按吉隆坡市中心到客人的距离算的，不准。</p>}
+        <p className="note">{isCourierTest() ? "现在是模拟司机：不会真的叫车，也不会扣钱。接上 Lalamove 账号后这里会变。" : `已接 ${activeCourierName()}，按“叫车”会真的叫司机，并从钱包扣车费。`}</p>
+        <form action={actDelivery} className="rowform" style={{ marginTop: 8 }}>{back}
+          <label style={{ gridColumn: "1/-1" }}>司机取货的地址（写给司机看，尽量详细）<input name="pickupAddress" defaultValue={dc.pickup.address} required maxLength={300} /></label>
+          <label style={{ gridColumn: "1/-1" }}>店的位置坐标（在 Google 地图上长按店门口，把出现的那串数字贴进来）
+            <input name="pickupAt" defaultValue={`${dc.pickup.lat}, ${dc.pickup.lng}`} required inputMode="text" placeholder="3.1390, 101.6869" /></label>
+          <label>交货联系人<input name="pickupName" defaultValue={dc.pickup.name} required maxLength={80} /></label>
+          <label>联系人电话（带国家码，如 60123456789）<input name="pickupPhone" defaultValue={dc.pickup.phone} required inputMode="tel" /></label>
+          <label>最远送多少公里<input name="maxKm" type="number" min="1" max="100" defaultValue={dc.maxKm} required /></label>
+          <label>平时叫的车型<select name="serviceType" defaultValue={dc.serviceType}>
+            {[...new Set([dc.serviceType, ...VEHICLES])].map((v) => <option key={v} value={v}>{VEHICLE_ZH[v] ?? v}</option>)}</select></label>
+          <label>运费怎么算<select name="pricing" defaultValue={dc.pricing}>
+            <option value="quote">按 Lalamove 的实时报价，客人付</option><option value="zones">按邮编分区收固定运费</option></select></label>
+          <label className="check"><input type="checkbox" name="acceptCash" defaultChecked={!!s.acceptCash} />也收现金（现在不用，以后店里柜台再开）</label>
+          <button className="btn sea">保存配送设置</button>
+        </form>
+
+        <h2 style={{ marginTop: 28 }}>接单规则</h2>
         <form action={actSettings} className="rowform">{back}
           <label>当天单开始接单<input name="openTime" defaultValue={s.openTime} required /></label>
           <label>当天单停止接单<input name="closeTime" defaultValue={s.closeTime} required /></label>
@@ -279,12 +353,16 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
           <label>每个配送时段最多几单<input name="deliverySlotCapacity" type="number" min="0" defaultValue={s.deliverySlotCapacity} required /></label>
           <label>配送起送金额<input name="deliveryMin" type="number" step="0.01" min="0" defaultValue={rm(s.deliveryMinCents)} required /></label>
           <label>满多少免运费（空为不免）<input name="freeDeliveryMin" type="number" step="0.01" min="0" defaultValue={rm(s.freeDeliveryMinCents)} /></label>
-          <label>配送单现金上限<input name="cashDeliveryCap" type="number" step="0.01" min="0" defaultValue={rm(s.cashDeliveryCapCents)} required /></label>
           <label>店里的 WhatsApp 号码<input name="whatsapp" defaultValue={s.whatsapp} /></label>
-          <label style={{ gridColumn: "1/-1" }}>配送区，一行一个：中文名 | 英文名 | 邮编（逗号隔开，5* 表示 5 开头的都算）| 运费
-            <textarea name="zones" rows={4} className="in" defaultValue={s.zones.map((z) => `${z.nameZh} | ${z.nameEn} | ${z.postcodes.join(",")} | ${z.feeCents / 100}`).join("\n")} /></label>
           <label style={{ gridColumn: "1/-1" }}>菜单上方的提示（中文）<input name="noticeZh" defaultValue={s.noticeZh} /></label>
           <label style={{ gridColumn: "1/-1" }}>菜单上方的提示（英文）<input name="noticeEn" defaultValue={s.noticeEn} /></label>
+          <details style={{ gridColumn: "1/-1" }}><summary>分区固定运费和现金上限（{dc.pricing === "zones" || s.acceptCash ? "正在用" : "现在没在用"}）</summary>
+            <div className="rowform" style={{ marginTop: 8 }}>
+              <label>配送单现金上限<input name="cashDeliveryCap" type="number" step="0.01" min="0" defaultValue={rm(s.cashDeliveryCapCents)} required /></label>
+              <label style={{ gridColumn: "1/-1" }}>配送区，一行一个：中文名 | 英文名 | 邮编（逗号隔开，5* 表示 5 开头的都算）| 运费
+                <textarea name="zones" rows={4} className="in" defaultValue={s.zones.map((z) => `${z.nameZh} | ${z.nameEn} | ${z.postcodes.join(",")} | ${z.feeCents / 100}`).join("\n")} /></label>
+            </div>
+          </details>
           <button className="btn sea">保存规则</button>
         </form>
 

@@ -18,7 +18,10 @@ let db: DB, storeId: number, staffId: number, batchId: number, fulfilDate: strin
 beforeEach(async () => {
   db = await createPgliteDb();
   await seedIfEmpty(db, NOW);
-  [{ id: storeId }] = await db.select().from(stores);
+  const [s] = await db.select().from(stores);
+  storeId = s.id;
+  // Cash is off unless a store turns it on; the day-close sums below include cash.
+  await db.update(stores).set({ settings: { ...s.settings, acceptCash: true, delivery: { pricing: "zones" } } }).where(eq(stores.id, s.id));
   [{ id: staffId }] = await db.select().from(staff).where(eq(staff.role, "owner"));
   const [b] = await db.select().from(batches);
   batchId = b.id; fulfilDate = b.fulfilDates[0];

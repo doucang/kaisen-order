@@ -4,6 +4,8 @@ import { getDb } from "@/db/client";
 import { placeOrder, retryPayment } from "@/core/orders";
 import { redirect } from "next/navigation";
 import { OrderError } from "@/core/types";
+import { getStore } from "@/core/catalog";
+import { quoteDelivery } from "@/core/courier";
 
 const Input = z.object({
   channel: z.enum(["preorder", "sameday"]),
@@ -24,6 +26,7 @@ const Input = z.object({
   lat: z.number().min(-90).max(90).nullable().optional(),
   lng: z.number().min(-180).max(180).nullable().optional(),
   placeId: z.string().max(300).nullable().optional(),
+  shownFeeCents: z.number().int().min(0).optional(),
   note: z.string().max(500).optional(),
   payMethod: z.enum(["online", "cash"]),
   lang: z.enum(["zh", "en"]),
@@ -55,4 +58,27 @@ export async function payAgain(storeSlug: string, token: string) {
     if (!(e instanceof OrderError)) throw e;
   }
   redirect(url);
+}
+
+const Where = z.object({
+  lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
+  address: z.string().max(300), lang: z.enum(["zh", "en"]),
+});
+export type FeeResult = { ok: true; courierFeeCents: number; distanceM: number } | { ok: false; code: string; detail?: Record<string, unknown> };
+
+/** The courier's price for delivering to a pin, shown at checkout before the order is placed. */
+export async function quoteFee(storeSlug: string, raw: unknown): Promise<FeeResult> {
+  const parsed = Where.safeParse(raw);
+  if (!parsed.success) return { ok: false, code: "other" };
+  try {
+    const store = await getStore(await getDb(), storeSlug);
+    if (!store) return { ok: false, code: "other" };
+    const { lat, lng, address, lang } = parsed.data;
+    const q = await quoteDelivery(store.settings, { lat, lng, address }, { lang });
+    return { ok: true, courierFeeCents: q.feeCents, distanceM: q.distanceM };
+  } catch (e) {
+    if (e instanceof OrderError) return { ok: false, code: e.code, detail: e.detail };
+    console.error("quoteFee failed", e);
+    return { ok: false, code: "courier_unavailable" };
+  }
 }

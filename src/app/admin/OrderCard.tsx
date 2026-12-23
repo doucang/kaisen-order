@@ -2,10 +2,12 @@ import type { OrderView } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { fmtDate } from "@/i18n";
 import ConfirmButton from "../lib/ConfirmButton";
-import { actAdvance, actCancel, actConfirm, actRefund } from "./actions";
-import { CHANNEL_ZH, STATUS_TONE, STATUS_ZH } from "./labels";
+import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actRefund } from "./actions";
+import { CHANNEL_ZH, COURIER_ZH, STATUS_TONE, STATUS_ZH, VEHICLE_ZH } from "./labels";
 
-export default function OrderCard({ o, back, currency, driver = false }: { o: OrderView; back: string; currency: string; driver?: boolean }) {
+export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; now: number }
+
+export default function OrderCard({ o, back, currency, courier }: { o: OrderView; back: string; currency: string; courier: CourierUi }) {
   const money = (c: number) => formatMoney(c, currency);
   const owed = o.owedCents;
   const hidden = (<><input type="hidden" name="orderId" value={o.id} /><input type="hidden" name="back" value={back} /></>);
@@ -17,68 +19,117 @@ export default function OrderCard({ o, back, currency, driver = false }: { o: Or
   // A pinned order navigates to the pin; a typed address can only be searched as text.
   const pinned = o.lat != null && o.lng != null;
   const text = encodeURIComponent(`${o.address} ${o.postcode}`);
-  const waze = pinned ? `https://waze.com/ul?ll=${o.lat},${o.lng}&navigate=yes` : `https://waze.com/ul?q=${text}&navigate=yes`;
-  const gmaps = pinned ? `https://www.google.com/maps/dir/?api=1&destination=${o.lat},${o.lng}` : `https://www.google.com/maps/dir/?api=1&destination=${text}`;
+  const gmaps = pinned ? `https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}` : `https://www.google.com/maps/search/?api=1&query=${text}`;
+
+  const delivery = o.fulfil === "delivery";
+  const c = o.courier;
+  const live = !!c && ["assigning", "on_going", "picked_up"].includes(c.status);
+  const failed = !!c && ["canceled", "rejected", "expired"].includes(c.status);
+  const waitedMin = c ? Math.max(0, Math.floor((courier.now - new Date(c.createdAt).getTime()) / 60_000)) : 0;
+  const canCall = delivery && !live && (o.status === "confirmed" || o.status === "ready");
+  const trouble = delivery && o.status === "ready" && failed;
+  const slow = live && c!.status === "assigning" && waitedMin >= 10;
+  const call = (label: string) => (
+    <form action={actBook} className="callrow">{hidden}
+      <select name="serviceType" defaultValue={courier.vehicle} aria-label="车型">
+        {courier.vehicles.map((v) => <option key={v} value={v}>{VEHICLE_ZH[v] ?? v}</option>)}
+      </select>
+      <button className="btn pri">{label}</button>
+    </form>
+  );
   return (
-    <article className={`ocard ${o.status === "pending_confirm" || o.status === "refund_due" ? "alert" : ""}`}>
+    <article className={`ocard ${o.status === "pending_confirm" || o.status === "refund_due" || trouble || slow ? "alert" : ""}`}>
       <header>
         <b>{o.code}</b>
         <span className={`tag ${STATUS_TONE[o.status] ?? ""}`}>{STATUS_ZH[o.status]}</span>
         <span className="tag">{CHANNEL_ZH[o.channel]}</span>
       </header>
-      <div><b>{o.fulfil === "delivery" ? "配送" : "自取"}</b> · {fmtDate("zh", o.fulfilDate)} · {o.slot}</div>
+      <div><b>{delivery ? "配送" : "自取"}</b> · {fmtDate("zh", o.fulfilDate)} · {o.slot}</div>
       <div>{o.customerName} · +{o.customerPhone}{o.noShowCount > 0 && <span className="tag red" style={{ marginLeft: 6 }}>没来过 {o.noShowCount} 次</span>}</div>
-      {o.fulfil === "delivery" && <>
+      {delivery && <>
         {o.addressDetail && <div><b>{o.addressDetail}</b></div>}
-        <div className="note">{o.address}{o.address.includes(o.postcode) ? "" : ` ${o.postcode}`} {pinned ? <span className="tag ok">地图已定位</span> : <span className="tag">手填地址</span>}</div>
+        <div className="note">{o.address}{o.address.includes(o.postcode) ? "" : ` ${o.postcode}`} {pinned ? <span className="tag ok">地图已定位</span> : <span className="tag red">没有定位，叫不了车</span>}
+          {o.distanceM != null && <> · 约 {(o.distanceM / 1000).toFixed(1)} 公里</>}</div>
       </>}
       <div style={{ marginTop: 6 }}>
         {o.items.map((i) => (
-          <div key={i.id}>{i.nameZh} × <b>{i.qty}</b>{i.options.length > 0 && <span className="note">（{i.options.map((c) => c.nameZh).join("、")}）</span>}</div>
+          <div key={i.id}>{i.nameZh} × <b>{i.qty}</b>{i.options.length > 0 && <span className="note">（{i.options.map((x) => x.nameZh).join("、")}）</span>}</div>
         ))}
       </div>
       {o.note && <div className="note">备注：{o.note}</div>}
       <div style={{ marginTop: 6 }}>
-        合计 <b>{money(o.totalCents)}</b> · {o.refundedCents > 0 && <span className="tag">已退 {money(o.refundedCents)}</span>} {owed === 0 ? <span className="tag ok">已付清</span>
+        合计 <b>{money(o.totalCents)}</b>{delivery && <span className="note">（含运费 {money(o.deliveryFeeCents)}）</span>} · {o.refundedCents > 0 && <span className="tag">已退 {money(o.refundedCents)}</span>} {owed === 0 ? <span className="tag ok">已付清</span>
           : <span className="tag warn">{o.payMethod === "cash" ? "现金" : "线上"}待收 {money(owed)}</span>}
       </div>
       {o.paidCents > o.totalCents && <div><span className="tag red">多收了 {money(o.paidCents - o.totalCents)}，请退款</span></div>}
+
+      {delivery && c && (
+        <div className={`courier ${failed ? "bad" : c.status === "completed" ? "" : "on"}`}>
+          <div>
+            <b>{COURIER_ZH[c.status] ?? c.status}</b>
+            {c.status === "assigning" && <> · 已等 {waitedMin} 分钟</>}
+            <span className="note"> · {VEHICLE_ZH[c.serviceType] ?? c.serviceType} · 车费 {money(c.feeCents)}{c.tipCents > 0 && <>，加了小费 {money(c.tipCents)}</>}</span>
+          </div>
+          {c.driverName && <div>司机 {c.driverName}{c.driverPlate && <> · {c.driverPlate}</>}{c.driverPhone && <> · <a href={`tel:${c.driverPhone.startsWith("+") ? "" : "+"}${c.driverPhone}`}>{c.driverPhone}</a></>}</div>}
+          {failed && o.status === "ready" && <div className="note">这一趟没有成。东西还在店里的话，请重新叫车。</div>}
+          {slow && <div className="note">等得有点久了。可以加一点小费，司机会更愿意接。</div>}
+          <div className="links">
+            {c.shareLink && live && <a className="btn sm" href={c.shareLink} target="_blank" rel="noreferrer">{courier.test ? "模拟司机（测试用）" : "看司机位置"}</a>}
+            {c.status === "assigning" && [200, 500].map((add) => (
+              <form action={actCourierTip} key={add}>{hidden}<input type="hidden" name="tip" value={(c.tipCents + add) / 100} />
+                <button className="btn sm">加 {money(add)} 小费</button></form>
+            ))}
+            {live && c.status !== "picked_up" && (
+              <form action={actCourierCancel}>{hidden}<ConfirmButton className="btn sm" ask={`确定取消 ${o.code} 这一趟叫车吗？司机接单超过 5 分钟后可能取消不了。`}>取消叫车</ConfirmButton></form>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="links">
         <a className="btn sm" href={`tel:+${o.customerPhone}`}>打电话</a>
         <a className="btn sm" href={`https://wa.me/${o.customerPhone}`}>WhatsApp</a>
-        {o.fulfil === "delivery" && <>
-          <a className="btn sm" href={waze}>Waze</a>
-          <a className="btn sm" href={gmaps}>Google 地图</a>
-        </>}
+        {delivery && <a className="btn sm" href={gmaps}>在地图上看</a>}
       </div>
       <div className="acts">
-        {!driver && o.status === "pending_confirm" && <form action={actConfirm}>{hidden}<button className="btn pri block">联系过了，确认订单（占名额）</button></form>}
-        {!driver && o.status === "confirmed" && advance("ready", "备好了")}
-        {o.status === "ready" && (o.fulfil === "delivery" ? advance("out_for_delivery", driver ? "取货出发" : "交给司机") : !driver && done)}
-        {o.status === "out_for_delivery" && <>{done}{advance("ready", "送不到，带回店里", { pri: false })}</>}
+        {o.status === "pending_confirm" && <form action={actConfirm}>{hidden}<button className="btn pri block">联系过了，确认订单（占名额）</button></form>}
+        {o.status === "confirmed" && !delivery && advance("ready", "备好了")}
+        {canCall && pinned && call(o.status === "confirmed" ? "备好了，叫车" : failed ? "重新叫车" : c?.status === "returned" ? "再送一次，叫车" : "叫车")}
+        {o.status === "confirmed" && delivery && !live && advance("ready", "备好了，晚点再叫车", { pri: false })}
+        {o.status === "ready" && !delivery && done}
       </div>
-      {!driver && (
+      {delivery && ["ready", "out_for_delivery"].includes(o.status) && (
         <details>
-          <summary>取消、退款</summary>
-          {["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery"].includes(o.status) && (
-            <div style={{ display: "grid", gap: 8, gridTemplateColumns: "1fr 1fr" }}>
-              <form action={actCancel}>{hidden}<ConfirmButton className="btn sm block" ask={`确定取消 ${o.code}（${o.customerName}）吗？`}>取消订单</ConfirmButton></form>
-              <form action={actCancel}>{hidden}<input type="hidden" name="noShow" value="1" /><ConfirmButton className="btn sm block" ask={`确定把 ${o.code} 记为客人没来并取消吗？`}>客人没来，取消并记一次</ConfirmButton></form>
-            </div>
-          )}
-          {o.paidCents > 0 && (
-            <form action={actRefund} className="rowform" style={{ marginTop: 10 }}>{hidden}
-              <label>退多少（{currency}）<input name="amount" type="number" step="0.01" min="0.01" max={o.paidCents / 100} defaultValue={o.paidCents / 100} required /></label>
-              <label>怎么退<select name="mode" defaultValue={o.payMethod === "online" ? "original" : "cash"}>
-                <option value="original">原路退回</option><option value="cash">退现金</option><option value="credit">记作店内余额</option>
-              </select></label>
-              <label>原因<input name="reason" required /></label>
-              <ConfirmButton className="btn sm" ask={`确定给 ${o.code} 退款吗？`}>退款</ConfirmButton>
-            </form>
-          )}
-          {o.paidCents > 0 && ["cancelled"].includes(o.status) && <p className="note">这张单已取消，但还有 {money(o.paidCents)} 没退。</p>}
+          <summary>不经 Lalamove 处理</summary>
+          <p className="note">叫不到车、自己送，或者系统没有自动更新时才用。</p>
+          <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+            {o.status === "ready" && !live && advance("out_for_delivery", "自己送，已出发", { pri: false })}
+            {o.status === "ready" && !live && advance("completed", "客人改成到店取，已取走", { pri: false })}
+            {o.status === "out_for_delivery" && advance("completed", "已送达", { pri: false })}
+            {o.status === "out_for_delivery" && advance("ready", "送不到，东西已回到店里", { pri: false })}
+          </div>
         </details>
       )}
+      <details>
+        <summary>取消、退款</summary>
+        {["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery"].includes(o.status) && (
+          <div style={{ display: "grid", gap: 8, gridTemplateColumns: "1fr 1fr" }}>
+            <form action={actCancel}>{hidden}<ConfirmButton className="btn sm block" ask={`确定取消 ${o.code}（${o.customerName}）吗？${live ? "已经叫的车也会一起取消。" : ""}`}>取消订单</ConfirmButton></form>
+            <form action={actCancel}>{hidden}<input type="hidden" name="noShow" value="1" /><ConfirmButton className="btn sm block" ask={`确定把 ${o.code} 记为客人没来并取消吗？`}>客人没来，取消并记一次</ConfirmButton></form>
+          </div>
+        )}
+        {o.paidCents > 0 && (
+          <form action={actRefund} className="rowform" style={{ marginTop: 10 }}>{hidden}
+            <label>退多少（{currency}）<input name="amount" type="number" step="0.01" min="0.01" max={o.paidCents / 100} defaultValue={o.paidCents / 100} required /></label>
+            <label>怎么退<select name="mode" defaultValue={o.payMethod === "online" ? "original" : "cash"}>
+              <option value="original">原路退回</option><option value="cash">退现金</option><option value="credit">记作店内余额</option>
+            </select></label>
+            <label>原因<input name="reason" required /></label>
+            <ConfirmButton className="btn sm" ask={`确定给 ${o.code} 退款吗？`}>退款</ConfirmButton>
+          </form>
+        )}
+        {o.paidCents > 0 && ["cancelled"].includes(o.status) && <p className="note">这张单已取消，但还有 {money(o.paidCents)} 没退。</p>}
+      </details>
     </article>
   );
 }

@@ -13,7 +13,7 @@ export async function getSession(): Promise<Session | null> {
 export async function requireStaff(roles: Role[] = ["owner", "staff"]): Promise<Session> {
   const s = await getSession();
   if (!s) redirect("/admin/login");
-  if (!roles.includes(s.role)) redirect(s.role === "driver" ? "/driver" : "/admin/login");
+  if (!roles.includes(s.role)) redirect("/admin/login");
   return s;
 }
 

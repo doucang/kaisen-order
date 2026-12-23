@@ -8,6 +8,16 @@ export interface Zone {
   feeCents: number;
 }
 
+export interface DeliveryConf {
+  /** quote: the customer pays the courier's price for their address. zones: a fixed fee per postcode zone. */
+  pricing: "quote" | "zones";
+  /** Where the driver collects. */
+  pickup: { lat: number; lng: number; address: string; name: string; phone: string };
+  maxKm: number;
+  /** The courier's vehicle key used unless staff pick another. */
+  serviceType: string;
+}
+
 export interface StoreSettings {
   timezone: string; // IANA, e.g. Asia/Kuala_Lumpur
   currency: string; // display prefix, e.g. RM
@@ -26,6 +36,10 @@ export interface StoreSettings {
   deliveryMinCents: number;
   freeDeliveryMinCents: number | null;
   cashDeliveryCapCents: number;
+  /** Courier delivery. Absent on stores created before it existed: see deliveryConf(). */
+  delivery?: Partial<DeliveryConf>;
+  /** Cash is off unless a store turns it on (a counter in a physical shop, later). */
+  acceptCash?: boolean;
   // Online payment hold
   holdMinutes: number;
   noticeZh: string;
