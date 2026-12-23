@@ -76,6 +76,22 @@ describe("webhook entry point", () => {
   });
 });
 
+describe("finding an order", () => {
+  it("looks up by code, name or phone without mixing them up", async () => {
+    // Every phone here starts 012, like the digits inside the order codes.
+    const a = await placeOrder(db, "kaisen", pre({ name: "Aminah", phone: "0123456789" }), NOW);
+    const b = await placeOrder(db, "kaisen", pre({ name: "Ben", phone: "0125550100" }), NOW);
+    const find = async (search: string) => (await listOrders(db, storeId, { search })).map((o) => o.code).sort();
+    expect(await find(a.order.code)).toEqual([a.order.code]);
+    expect(await find(b.order.code.toLowerCase())).toEqual([b.order.code]);
+    expect(await find("amin")).toEqual([a.order.code]);
+    expect(await find("012 555 0100")).toEqual([b.order.code]);
+    expect(await find("+60123456789")).toEqual([a.order.code]);
+    expect(await find("012")).toEqual([a.order.code, b.order.code].sort());
+    expect(await find("2")).toEqual([b.order.code]); // too short for a phone: the code only
+  });
+});
+
 describe("menu, prep list and day close", () => {
   it("shows what is left and which slots are open", async () => {
     await placeOrder(db, "kaisen", pre({ items: [{ productId: ids[4], qty: 5 }] }), NOW);

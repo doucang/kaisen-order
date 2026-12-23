@@ -51,11 +51,14 @@ export async function listOrders(db: DB, storeId: number, f: { ids?: number[]; u
   if (f.slot) conds.push(eq(orders.slot, f.slot));
   if (f.search?.trim()) {
     // Order code, customer name, or any run of digits from the phone number.
+    // Only text that looks like a phone number is tried as one: the digits of an order code such as K0012 would
+    // otherwise match every phone starting 012.
     const q = f.search.trim().replace(/[%_\\]/g, "");
-    const digits = q.replace(/\D/g, "").replace(/^0/, "");
+    const typed = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, "") : "";
+    const digits = typed.length >= 3 ? typed.replace(/^0/, "") : "";
     conds.push(or(
       ilike(orders.code, `%${q}%`), ilike(orders.customerName, `%${q}%`),
-      digits.length >= 3 ? like(orders.customerPhone, `%${digits}%`) : sql`false`,
+      digits ? like(orders.customerPhone, `%${digits}%`) : sql`false`,
     )!);
   }
   if (f.statuses) conds.push(inArray(orders.status, f.statuses));
