@@ -45,10 +45,12 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
     const mine = ++seq.current;
     try {
       const g = await loadMaps(maps.key, lang);
-      const { AutocompleteSuggestion, AutocompleteSessionToken, Place } = (await g.importLibrary("places")) as google.maps.PlacesLibrary;
+      const { AutocompleteSuggestion, AutocompleteSessionToken } = (await g.importLibrary("places")) as google.maps.PlacesLibrary;
       token.current ??= new AutocompleteSessionToken();
       const { suggestions } = await AutocompleteSuggestion.fetchAutocompleteSuggestions({
-        input: text, includedRegionCodes: ["my"], region: "my", language: lang === "zh" ? "zh-CN" : "en",
+        // Always English: the address that is kept goes to the courier, and Malaysian addresses are written that way.
+        // Text typed in Chinese still finds the place.
+        input: text, includedRegionCodes: ["my"], region: "my", language: "en",
         sessionToken: token.current, locationBias: { center: maps.center, radius: 50_000 },
       });
       if (mine !== seq.current) return;
@@ -58,8 +60,8 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
         return [{
           id: p.placeId, main: p.mainText?.text ?? p.text.text, secondary: p.secondaryText?.text ?? "",
           pick: async () => {
-            // The list is in the customer's language, but the address that is kept goes to the courier, so it is asked for in English.
-            const place = new Place({ id: p.placeId, requestedLanguage: "en", requestedRegion: "my" });
+            // toPlace carries the session token, so the typing and this lookup are billed as one search.
+            const place = p.toPlace();
             await place.fetchFields({ fields: ["displayName", "formattedAddress", "location", "addressComponents"] });
             token.current = null; // fetching the place closes Google's billing session
             const at = place.location ? { lat: place.location.lat(), lng: place.location.lng() } : null;
