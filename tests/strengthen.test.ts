@@ -18,6 +18,8 @@ import { watch } from "@/core/scheduler";
 import { allow, clientIp, resetLimits } from "@/core/ratelimit";
 import { hashPin, readDevice, readSession, signDevice, signSession } from "@/core/auth";
 import { OrderError } from "@/core/types";
+import sharp from "sharp";
+import { isOwnImage, readUpload, saveImage } from "@/core/uploads";
 
 // 2026-12-22 14:00 in Kuala Lumpur
 const NOW = new Date("2026-12-22T06:00:00Z");
@@ -248,5 +250,30 @@ describe("changing an order's time", () => {
     expect(await code(() => rescheduleOrder(db, storeId, order.id, "2026-12-01", "17:00-20:00", staffId, NOW))).not.toBe("no_error");
     const { order: unpaid } = await placeOrder(db, "kaisen", pre({ phone: "012-555 0122" }), NOW);
     expect(await code(() => rescheduleOrder(db, storeId, unpaid.id, order.fulfilDate, "17:00-20:00", staffId, NOW))).toBe("bad_status");
+  });
+});
+
+describe("photo upload", () => {
+  it("re-encodes a photo to web size, drops what a phone adds, and refuses anything that is not a picture", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaisen-up-"));
+    const before = process.env.DATA_DIR;
+    process.env.DATA_DIR = dir;
+    try {
+      const photo = await sharp({ create: { width: 3000, height: 2000, channels: 3, background: "#c33" } })
+        .withExif({ IFD0: { Copyright: "phone owner" } }).jpeg().toBuffer();
+      const url = await saveImage(photo);
+      expect(isOwnImage(url)).toBe(true);
+      const meta = await sharp(readUpload(url.slice(3))!).metadata();
+      expect([meta.format, meta.width, meta.height, meta.exif]).toEqual(["webp", 1600, 1067, undefined]);
+      await expect(saveImage(Buffer.from("<script>alert(1)</script>"))).rejects.toThrow();
+      expect(readUpload("../session.key")).toBeNull();
+      expect(isOwnImage("/img/buri.jpg")).toBe(true);
+      expect(isOwnImage("https://example.com/a.jpg")).toBe(false);
+      expect(isOwnImage("/u/../../etc/passwd")).toBe(false);
+      expect(isOwnImage("javascript:alert(1)")).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

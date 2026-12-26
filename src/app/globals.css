@@ -141,3 +141,9 @@ td:first-child{min-width:7.5em}
 .pushacts{display:flex;gap:8px;flex-wrap:wrap}
 .rowform label.check{flex-direction:row;align-items:center;gap:8px;font-size:14px;color:inherit;min-height:40px}
 .rowform input[type=checkbox]{width:22px;height:22px;min-height:22px;flex:none;padding:0}
+.imgfield{grid-column:1/-1;display:flex;flex-direction:column;gap:6px}
+.imglabel{font-size:12px;color:var(--mut)}
+.imgs{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.imgthumb{display:flex;flex-direction:column;gap:4px;align-items:stretch}
+.imgthumb img{width:96px;height:96px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}
+.rowform .imgadd{display:inline-flex;flex-direction:row;align-items:center;justify-content:center;color:inherit;font-size:14px;cursor:pointer}

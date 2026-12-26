@@ -19,6 +19,7 @@ import { vapid } from "@/core/push";
 import { actBackupNow, actBatchClose, actBatchEdit, actBatchNew, actBatchRepeat, actCashCount, actDelivery, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotBook, actSlotReady, actStaffAdd, actStaffRemove, actStockAll, actStoreProfile, logout } from "./actions";
 import { actPushRemove } from "./push";
 import PushSetup from "./PushSetup";
+import ImageField from "./ImageField";
 import { CATEGORY_ZH, ERR_ZH, VEHICLE_ZH } from "./labels";
 import OrderCard, { type CourierUi } from "./OrderCard";
 
@@ -369,7 +370,7 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
               <label>类别<select name="category" defaultValue={p?.category ?? "main"}>
                 {Object.entries(CATEGORY_ZH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
               <label>排序<input name="sort" type="number" defaultValue={p?.sort ?? 50} /></label>
-              <label>图片地址<input name="image" defaultValue={p?.image ?? ""} /></label>
+              <ImageField name="image" label="照片" initial={[p?.image ?? ""]} />
               <label>当天现货（空为不限）<input name="sameDayStock" type="number" min="0" defaultValue={p?.sameDayStock ?? ""} /></label>
               <label className="check"><input type="checkbox" name="active" defaultChecked={p?.active ?? true} />上架</label>
               <label className="check"><input type="checkbox" name="sellPreorder" defaultChecked={p?.sellPreorder ?? true} />可预订</label>
@@ -427,11 +428,13 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
           <button className="btn sea">保存规则</button>
         </form>
 
-        <h2 style={{ marginTop: 28 }}>店名</h2>
+        <h2 style={{ marginTop: 28 }}>店名和门面照片</h2>
         <form action={actStoreProfile} className="rowform">{back}
           <label>店名（中文）<input name="nameZh" defaultValue={store.nameZh} required maxLength={40} /></label>
           <label>店名（英文）<input name="nameEn" defaultValue={store.nameEn} maxLength={60} /></label>
-          <button className="btn sm">保存店名</button>
+          <ImageField name="heroImage" label="菜单最上面的大图" initial={[s.heroImage ?? ""]} />
+          <ImageField name="gallery" label="大图下面的一排小图（最多 8 张）" initial={s.gallery ?? []} max={8} />
+          <button className="btn sm">保存店名和照片</button>
         </form>
 
         <h2 style={{ marginTop: 28 }}>店员和登录密码</h2>

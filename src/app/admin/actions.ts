@@ -11,6 +11,7 @@ import { deliveryConf } from "@/core/courier";
 import { listOrders, recordCashCount } from "@/core/reports";
 import { editBatch, latestBatch, nextBatchPlan, openBatch, type BatchPlan } from "@/core/batches";
 import { runBackup } from "@/core/backup";
+import { isOwnImage } from "@/core/uploads";
 import { OrderError, type StoreSettings, type Zone } from "@/core/types";
 import { loginAllowed, recordLoginFail, staffByPin, type Caller } from "@/core/login";
 import { noticeAdded } from "@/core/notify";
@@ -224,6 +225,7 @@ export async function actProduct(formData: FormData) {
       active: formData.get("active") === "on", sellPreorder: formData.get("sellPreorder") === "on", sellSameday: formData.get("sellSameday") === "on",
       sameDayStock: stock === "" ? null : Number(stock),
     };
+    if (v.image && !isOwnImage(v.image)) throw new OrderError("bad_image");
     if (!v.nameZh || !Number.isInteger(v.priceCents) || v.priceCents < 0 || (v.sameDayStock != null && (!Number.isInteger(v.sameDayStock) || v.sameDayStock < 0))) throw new OrderError("bad_product");
     const id = num(formData, "productId");
     if (id) await db.update(products).set(v).where(and(eq(products.id, id), eq(products.storeId, s.storeId)));
@@ -375,8 +377,12 @@ export async function actStoreProfile(formData: FormData) {
   await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
     const nameZh = str(formData, "nameZh").slice(0, 40), nameEn = str(formData, "nameEn").slice(0, 60);
     if (!nameZh) throw new OrderError("bad_settings");
-    await db.update(stores).set({ nameZh, nameEn: nameEn || nameZh }).where(eq(stores.id, s.storeId));
-    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "store_renamed", detail: { nameZh, nameEn } });
+    const heroImage = str(formData, "heroImage");
+    const gallery = [...new Set(formData.getAll("gallery").map((g) => String(g).trim()).filter(Boolean))].slice(0, 8);
+    if (![heroImage, ...gallery].filter(Boolean).every(isOwnImage)) throw new OrderError("bad_image");
+    const [store] = await db.select().from(stores).where(eq(stores.id, s.storeId));
+    await db.update(stores).set({ nameZh, nameEn: nameEn || nameZh, settings: { ...store.settings, heroImage: heroImage || undefined, gallery } }).where(eq(stores.id, s.storeId));
+    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "store_profile", detail: { nameZh, nameEn, heroImage, gallery } });
   });
 }
 
