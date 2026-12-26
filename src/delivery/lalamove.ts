@@ -3,8 +3,8 @@ import { CourierError, type CourierProvider, type CourierState, type CourierStat
 
 /**
  * Lalamove API v3 (https://developers.lalamove.com).
- * Written from the published documentation and not yet run against an
- * account: check it in the sandbox (LALAMOVE_ENV unset) before going live.
+ * Quoting was checked against the sandbox in December 2026. A quotation is
+ * only good for about half a minute, so one is asked for again at booking.
  *
  * LALAMOVE_API_KEY, LALAMOVE_API_SECRET  from the Partner Portal
  * LALAMOVE_ENV=production                 live orders; anything else is the sandbox
@@ -77,6 +77,7 @@ export const lalamove: CourierProvider = {
     }>("POST", "/v3/quotations", {
       serviceType: req.serviceType, language: "en_MY",
       stops: [stop(req.from), stop(req.to)],
+      ...(req.specialRequests?.length ? { specialRequests: req.specialRequests } : {}),
       // Lalamove takes a pick-up time only when it is in the future.
       ...(req.scheduleAt && req.scheduleAt.getTime() > Date.now() + 10 * 60_000 ? { scheduleAt: req.scheduleAt.toISOString() } : {}),
     });

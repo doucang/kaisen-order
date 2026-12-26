@@ -7,6 +7,8 @@ export interface QuoteRequest {
   to: Point;
   /** The courier's vehicle key, for example MOTORCYCLE or CAR. */
   serviceType: string;
+  /** Extras in the courier's own keys, for example THERMAL_BAG_1. */
+  specialRequests?: string[];
   /** When the goods should be collected. Left out: as soon as possible. */
   scheduleAt?: Date;
   lang: Lang;

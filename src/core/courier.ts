@@ -16,6 +16,7 @@ export function deliveryConf(s: StoreSettings): DeliveryConf {
     pickup: { lat: at.lat, lng: at.lng, address: "", name: "", phone: s.whatsapp, ...d.pickup },
     maxKm: d.maxKm ?? 20,
     serviceType: d.serviceType ?? "MOTORCYCLE",
+    thermalBag: d.thermalBag ?? false,
   };
 }
 
@@ -32,9 +33,16 @@ export function courierProblem(e: unknown): OrderError {
   return new OrderError("courier_unavailable");
 }
 
-/** Recent prices, so the fee a customer was shown is the fee they are charged a moment later. */
-const recent = new Map<string, Quote>();
-const KEEP_MS = 4 * 60_000;
+/**
+ * Recent prices, so the fee a customer was shown is the fee they are charged a
+ * moment later. Kept for a few minutes whatever the courier's own quotation
+ * says: Lalamove's is spent after half a minute, but only booking needs a
+ * live one, and booking always asks again.
+ */
+const recent = new Map<string, { quote: Quote; until: number }>();
+const KEEP_MS = 5 * 60_000;
+/** Extras a motorcycle can carry that a car cannot be asked for. */
+const extras = (conf: DeliveryConf, serviceType: string) => (conf.thermalBag && serviceType === "MOTORCYCLE" ? ["THERMAL_BAG_1"] : []);
 
 /**
  * Ask the courier what a delivery from the store to this point costs.
@@ -53,18 +61,21 @@ export async function quoteDelivery(
   // A courier handed in by the caller (tests) is always asked directly.
   const cache = !courier && !opts.fresh;
   const using = courier ?? getCourier();
-  const key = [using.name, serviceType, conf.pickup.lat.toFixed(5), conf.pickup.lng.toFixed(5), to.lat.toFixed(5), to.lng.toFixed(5)].join("|");
-  let quote = cache ? recent.get(key) : undefined;
-  if (quote && quote.expiresAt.getTime() - 30_000 < Date.now()) quote = undefined;
+  const specialRequests = extras(conf, serviceType);
+  // The courier needs a street address for the pick-up; without one it refuses every price.
+  if (using.name !== "mock" && !conf.pickup.address.trim()) throw new OrderError("courier_unavailable", { why: "no_pickup_address" });
+  const key = [using.name, serviceType, specialRequests.join("+"), conf.pickup.lat.toFixed(5), conf.pickup.lng.toFixed(5), to.lat.toFixed(5), to.lng.toFixed(5)].join("|");
+  const kept = cache ? recent.get(key) : undefined;
+  let quote = kept && kept.until > Date.now() ? kept.quote : undefined;
   if (!quote) {
     try {
-      quote = await using.quote({ from: conf.pickup, to, serviceType, lang: opts.lang ?? "zh" });
+      quote = await using.quote({ from: conf.pickup, to, serviceType, specialRequests, lang: opts.lang ?? "zh" });
     } catch (e) {
       throw courierProblem(e);
     }
     if (!courier) {
       if (recent.size > 500) recent.clear();
-      recent.set(key, { ...quote, expiresAt: new Date(Math.min(quote.expiresAt.getTime(), Date.now() + KEEP_MS)) });
+      recent.set(key, { quote, until: Date.now() + KEEP_MS });
     }
   }
   if (quote.distanceM > conf.maxKm * 1000) throw new OrderError("too_far", { maxKm: conf.maxKm, km: Math.round(quote.distanceM / 100) / 10 });

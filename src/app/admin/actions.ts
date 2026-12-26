@@ -198,11 +198,13 @@ export async function actDelivery(formData: FormData) {
     const pricing = str(formData, "pricing") === "zones" ? "zones" : "quote";
     const serviceType = str(formData, "serviceType").toUpperCase().slice(0, 40);
     const phone = str(formData, "pickupPhone").replace(/\D/g, "");
+    const address = str(formData, "pickupAddress").slice(0, 300), contact = str(formData, "pickupName").slice(0, 80);
+    if (address.length < 8 || !contact) throw new OrderError("bad_pickup");
     if (!at || Math.abs(Number(at[1])) > 90 || Math.abs(Number(at[2])) > 180 || !(maxKm >= 1 && maxKm <= 100) || !/^[A-Z0-9_]+$/.test(serviceType) || phone.length < 9) throw new OrderError("bad_delivery");
     const lat = Number(at[1]), lng = Number(at[2]);
     const delivery = {
-      ...deliveryConf(store.settings), pricing, maxKm, serviceType,
-      pickup: { lat, lng, address: str(formData, "pickupAddress").slice(0, 300), name: str(formData, "pickupName").slice(0, 80), phone },
+      ...deliveryConf(store.settings), pricing, maxKm, serviceType, thermalBag: formData.get("thermalBag") === "on",
+      pickup: { lat, lng, address, name: contact, phone },
     } satisfies StoreSettings["delivery"];
     await patchSettings(db, s, { delivery, mapCenter: { lat, lng }, acceptCash: formData.get("acceptCash") === "on" }, "delivery_changed");
   });

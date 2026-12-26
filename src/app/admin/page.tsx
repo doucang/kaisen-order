@@ -12,7 +12,7 @@ import ConfirmButton from "../lib/ConfirmButton";
 import Live from "../lib/Live";
 import { deliveryConf, VEHICLES } from "@/core/courier";
 import { syncCouriers } from "@/core/delivery";
-import { activeCourierName, isCourierTest } from "@/delivery";
+import { courierMode, isCourierTest } from "@/delivery";
 import { latestBatch, nextBatchPlan, type BatchPlan } from "@/core/batches";
 import { canBackup, lastBackup } from "@/core/backup";
 import { vapid } from "@/core/push";
@@ -80,6 +80,9 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
           <input type="hidden" name="paused" value={s.sameDayPaused ? "0" : "1"} />
           <button className={`btn block ${s.sameDayPaused ? "pri" : ""}`}>{s.sameDayPaused ? "当天单已暂停，点这里恢复接单" : "暂停接当天单"}</button>
         </form>
+        {session.role === "owner" && !isCourierTest() && !deliveryConf(s).pickup.address.trim() && s.deliverySlots.length > 0 && (
+          <p className="banner" role="alert">还没填司机取货的地址，客人现在算不出运费、下不了配送单。<Link href="/admin?tab=settings" prefetch={false} style={{ color: "#fff" }}>去“设置”里的“配送”填上</Link></p>
+        )}
         {next && tab !== "settings" && (
           <div className="panel" style={{ marginTop: 0, marginBottom: 12 }}>
             <b>现在没有开着的预订批次，客人订不了预订的菜。</b>
@@ -378,7 +381,11 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
 
         <h2 style={{ marginTop: 28 }}>配送（Lalamove）</h2>
         {!set && <p className="banner">还没填司机来取货的地址。填好之前，运费是按吉隆坡市中心到客人的距离算的，不准。</p>}
-        <p className="note">{isCourierTest() ? "现在是模拟司机：不会真的叫车，也不会扣钱。接上 Lalamove 账号后这里会变。" : `已接 ${activeCourierName()}，按“叫车”会真的叫司机，并从钱包扣车费。`}</p>
+        <p className="note">{{
+          mock: "现在是模拟司机：不会真的叫车，也不会扣钱。接上 Lalamove 账号后这里会变。",
+          sandbox: "现在接的是 Lalamove 的测试环境：报价和叫车都走 Lalamove 的接口，但不会有真司机来，扣的也是测试钱包里的假钱。运费是 Lalamove 给的测试价，不是真实价格。",
+          live: "已接 Lalamove 正式环境：按“叫车”会真的叫司机，并从 Lalamove 钱包扣车费。",
+        }[courierMode()]}</p>
         <form action={actDelivery} className="rowform" style={{ marginTop: 8 }}>{back}
           <label style={{ gridColumn: "1/-1" }}>司机取货的地址（写给司机看，尽量详细）<input name="pickupAddress" defaultValue={dc.pickup.address} required maxLength={300} /></label>
           <label style={{ gridColumn: "1/-1" }}>店的位置坐标（在 Google 地图上长按店门口，把出现的那串数字贴进来）
@@ -390,6 +397,7 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
             {[...new Set([dc.serviceType, ...VEHICLES])].map((v) => <option key={v} value={v}>{VEHICLE_ZH[v] ?? v}</option>)}</select></label>
           <label>运费怎么算<select name="pricing" defaultValue={dc.pricing}>
             <option value="quote">按 Lalamove 的实时报价，客人付</option><option value="zones">按邮编分区收固定运费</option></select></label>
+          <label className="check"><input type="checkbox" name="thermalBag" defaultChecked={dc.thermalBag} />摩托车要带保温袋的（Lalamove 可能另收一点钱，算进运费）</label>
           <label className="check"><input type="checkbox" name="acceptCash" defaultChecked={!!s.acceptCash} />也收现金（现在不用，以后店里柜台再开）</label>
           <button className="btn sea">保存配送设置</button>
         </form>

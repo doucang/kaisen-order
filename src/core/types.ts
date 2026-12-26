@@ -16,6 +16,8 @@ export interface DeliveryConf {
   maxKm: number;
   /** The courier's vehicle key used unless staff pick another. */
   serviceType: string;
+  /** Ask for a rider with an insulated bag when the vehicle is a motorcycle. */
+  thermalBag: boolean;
 }
 
 export interface StoreSettings {
