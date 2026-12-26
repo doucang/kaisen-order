@@ -46,6 +46,5 @@ export const ERR_ZH: Record<string, string> = {
   staff_name_taken: "已经有同名的人了，请换个名字。",
   staff_self: "不能移除自己。要换店主，先加一位新店主，再让对方移除你。",
   backup_failed: "这次备份没有成功。请再试一次；还不行的话告诉做系统的人。",
-  slot_gone: "这个时段不在可选的时段里，时间没有改。",
-  past_date: "不能改到已经过去的日期。",
+  bad_slot: "时间没有改：日期不能是过去的，时段要从店里设好的时段里选。",
 };

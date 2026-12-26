@@ -36,6 +36,7 @@ export type CourierStatus = "assigning" | "on_going" | "picked_up" | "completed"
 export interface CourierState {
   ref: string;
   status: CourierStatus;
+  /** The fare without any tip. */
   feeCents?: number;
   shareLink?: string;
   driver?: { name: string; phone: string; plate: string } | null;

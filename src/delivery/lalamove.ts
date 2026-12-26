@@ -51,7 +51,7 @@ async function call<T>(method: "GET" | "POST" | "DELETE", path: string, data?: u
 
 interface LlmOrder {
   orderId: string; status: string; driverId?: string; shareLink?: string;
-  priceBreakdown?: { total?: string };
+  priceBreakdown?: { total?: string; priorityFee?: string };
 }
 interface LlmDriver { name?: string; phone?: string; plateNumber?: string }
 
@@ -63,7 +63,8 @@ async function state(o: LlmOrder): Promise<CourierState> {
   }
   return {
     ref: o.orderId, status: STATUS[o.status] ?? "assigning", shareLink: o.shareLink, driver,
-    feeCents: o.priceBreakdown?.total != null ? cents(o.priceBreakdown.total) : undefined,
+    // Lalamove's total includes the tip (priority fee); the tip is kept apart on our side.
+    feeCents: o.priceBreakdown?.total != null ? cents(o.priceBreakdown.total) - (Number(o.priceBreakdown.priorityFee) > 0 ? cents(o.priceBreakdown.priorityFee) : 0) : undefined,
   };
 }
 

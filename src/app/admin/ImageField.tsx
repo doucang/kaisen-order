@@ -51,10 +51,11 @@ export default function ImageField({ name, initial, max = 1, label }: { name: st
     if (!files?.length) return;
     setBusy(true);
     setMsg("");
-    let next = max === 1 ? [] : [...list];
+    // The photo already there is only replaced once the new one has arrived.
+    let next = [...list];
     for (const f of Array.from(files).slice(0, max === 1 ? 1 : max - next.length)) {
       const r = await upload(f);
-      if (r.url) next = [...next, r.url];
+      if (r.url) next = max === 1 ? [r.url] : [...next, r.url];
       else setMsg(ERR[r.error ?? ""] ?? "没有传上去，请检查网络后再试。");
     }
     setList(next);
@@ -76,14 +77,9 @@ export default function ImageField({ name, initial, max = 1, label }: { name: st
             <button type="button" className="btn sm" onClick={() => setList(list.filter((x) => x !== src))}>拿掉</button>
           </div>
         ))}
-        {list.length < max && (
-          <label className="btn sm imgadd">{busy ? "正在上传…" : list.length && max === 1 ? "换一张" : max === 1 ? "拍照或选照片" : "加照片"}
+        {(max === 1 || list.length < max) && (
+          <label className="btn sm imgadd">{busy ? "正在上传…" : max > 1 ? "加照片" : list.length ? "换一张" : "拍照或选照片"}
             <input ref={input} type="file" accept="image/*" multiple={max > 1} hidden disabled={busy} onChange={(e) => pick(e.target.files)} />
-          </label>
-        )}
-        {list.length >= max && max === 1 && (
-          <label className="btn sm imgadd">{busy ? "正在上传…" : "换一张"}
-            <input ref={input} type="file" accept="image/*" hidden disabled={busy} onChange={(e) => pick(e.target.files)} />
           </label>
         )}
       </div>

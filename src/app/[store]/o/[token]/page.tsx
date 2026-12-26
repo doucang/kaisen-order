@@ -12,6 +12,8 @@ import { payAgain } from "../../actions";
 import Refresher from "./Refresher";
 
 export const dynamic = "force-dynamic";
+// An order page is private to whoever holds its link.
+export const metadata = { title: "订单 · Order", robots: { index: false, follow: false } };
 
 export default async function OrderPage({ params }: PageProps<"/[store]/o/[token]">) {
   const { store: slug, token } = await params;

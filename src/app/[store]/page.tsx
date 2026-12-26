@@ -1,4 +1,6 @@
+import type { Metadata } from "next";
 import Link from "next/link";
+import { siteOrigin } from "../lib/session";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/client";
 import { getMenu, getStore } from "@/core/catalog";
@@ -10,6 +12,22 @@ import { getOrderByToken } from "@/core/reports";
 import Shop, { type Again } from "./Shop";
 
 export const dynamic = "force-dynamic";
+
+/** What a chat app shows when the menu's link is shared: the shop's name, a line about it and its front photo. */
+export async function generateMetadata({ params, searchParams }: PageProps<"/[store]">): Promise<Metadata> {
+  const { store: slug } = await params;
+  const lang: Lang = (await searchParams).lang === "en" ? "en" : "zh";
+  const store = await getStore(await getDb(), slug);
+  if (!store) return {};
+  const title = pick(lang, store.nameZh, store.nameEn);
+  const description = lang === "zh" ? "新鲜日式海鲜，线上点单：今天现货，或预订下一批到货。到店自取或配送。" : "Fresh Japanese seafood: order for today or pre-order the next arrival. Pickup or delivery.";
+  const origin = await siteOrigin();
+  const image = store.settings.heroImage;
+  return {
+    title, description, ...(origin ? { metadataBase: new URL(origin) } : {}),
+    openGraph: { title, description, type: "website", siteName: title, ...(image && origin ? { images: [image] } : {}) },
+  };
+}
 
 /** Kuala Lumpur city centre, used until a store sets its own position. */
 const KL = { lat: 3.139, lng: 101.6869 };

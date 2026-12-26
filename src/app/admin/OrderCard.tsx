@@ -2,10 +2,10 @@ import type { OrderView } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { fmtDate } from "@/i18n";
 import ConfirmButton from "../lib/ConfirmButton";
-import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actRefund } from "./actions";
+import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actRefund, actReschedule } from "./actions";
 import { CHANNEL_ZH, COURIER_ZH, STATUS_TONE, STATUS_ZH, VEHICLE_ZH } from "./labels";
 
-export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; now: number; today: string; cash: boolean }
+export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; now: number; today: string; cash: boolean; slots: { pickup: string[]; delivery: string[] } }
 
 export default function OrderCard({ o, back, currency, courier }: { o: OrderView; back: string; currency: string; courier: CourierUi }) {
   const money = (c: number) => formatMoney(c, currency);
@@ -74,7 +74,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
           <div>
             <b>{COURIER_ZH[c.status] ?? c.status}</b>
             {c.status === "assigning" && <> · 已等 {waitedMin} 分钟</>}
-            <span className="note"> · {VEHICLE_ZH[c.serviceType] ?? c.serviceType} · 车费 {money(c.feeCents)}{c.tipCents > 0 && <>，加了小费 {money(c.tipCents)}</>}</span>
+            <span className="note"> · {VEHICLE_ZH[c.serviceType] ?? c.serviceType} · {c.tipCents > 0 ? <>车费 {money(c.feeCents)} 加小费 {money(c.tipCents)}，共 {money(c.feeCents + c.tipCents)}</> : <>车费 {money(c.feeCents)}</>}</span>
           </div>
           {c.driverName && <div>司机 {c.driverName}{c.driverPlate && <> · {c.driverPlate}</>}{c.driverPhone && <> · <a href={`tel:${c.driverPhone.startsWith("+") ? "" : "+"}${c.driverPhone}`}>{c.driverPhone}</a></>}</div>}
           {failed && o.status === "ready" && <div className="note">这一趟没有成。东西还在店里的话，请重新叫车。</div>}
@@ -114,6 +114,19 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
             {o.status === "out_for_delivery" && advance("completed", "已送达", { pri: false })}
             {o.status === "out_for_delivery" && advance("ready", "送不到，东西已回到店里", { pri: false })}
           </div>
+        </details>
+      )}
+      {["confirmed", "ready"].includes(o.status) && !live && (
+        <details>
+          <summary>改时间</summary>
+          <p className="note">先和客人说好再改。改了以后客人的订单页会跟着变，备货单也会挪到新的那一天。</p>
+          <form action={actReschedule} className="rowform" style={{ marginTop: 8 }}>{hidden}
+            <label>改到哪天<input name="fulfilDate" type="date" min={courier.today} defaultValue={o.fulfilDate < courier.today ? courier.today : o.fulfilDate} required /></label>
+            <label>时段<select name="slot" defaultValue={o.slot}>
+              {[...new Set([...(delivery ? courier.slots.delivery : courier.slots.pickup)])].map((x) => <option key={x} value={x}>{x}</option>)}
+            </select></label>
+            <button className="btn sm">改时间</button>
+          </form>
         </details>
       )}
       <details open={unrefunded || o.status === "refund_due"}>

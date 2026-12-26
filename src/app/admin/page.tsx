@@ -121,7 +121,7 @@ const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机（已停用�
 
 async function Orders({ db, store, today, f, q, now }: { db: DB; store: Store; today: string; f: string; q: string; now: number }) {
   const conf = deliveryConf(store.settings);
-  const courier: CourierUi = { vehicles: [...new Set([conf.serviceType, ...VEHICLES])], vehicle: conf.serviceType, test: isCourierTest(), now, today, cash: !!store.settings.acceptCash };
+  const courier: CourierUi = { vehicles: [...new Set([conf.serviceType, ...VEHICLES])], vehicle: conf.serviceType, test: isCourierTest(), now, today, cash: !!store.settings.acceptCash, slots: { pickup: store.settings.pickupSlots, delivery: store.settings.deliverySlots } };
   const filters: Record<string, { label: string; q: Parameters<typeof listOrders>[2] }> = {
     todo: { label: "没做完的", q: { statuses: OPEN_STATUSES } },
     today: { label: "今天", q: { fulfilDate: today } },

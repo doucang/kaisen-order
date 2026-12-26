@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { auditLog, batchItems, batches, products, pushSubs, staff, stores, type OrderStatus } from "@/db/schema";
 import { hashPin, verifyPin, type Session } from "@/core/auth";
-import { advanceOrder, confirmCashOrder, refundOrder, type RefundMode } from "@/core/orders";
+import { advanceOrder, confirmCashOrder, refundOrder, rescheduleOrder, type RefundMode } from "@/core/orders";
 import { bookCourier, cancelCourier, cancelOrderAndCourier, returnToStore, tipCourier } from "@/core/delivery";
 import { deliveryConf } from "@/core/courier";
 import { listOrders, recordCashCount } from "@/core/reports";
@@ -139,6 +139,12 @@ export async function actCancel(formData: FormData) {
 export async function actRefund(formData: FormData) {
   await run(formData, ["owner", "staff"], "/admin", (db, s) =>
     refundOrder(db, s.storeId, num(formData, "orderId"), cents(formData, "amount"), str(formData, "mode") as RefundMode, str(formData, "reason"), s.staffId));
+}
+
+/** The customer asked for another day or time. */
+export async function actReschedule(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin", (db, s) =>
+    rescheduleOrder(db, s.storeId, num(formData, "orderId"), str(formData, "fulfilDate"), str(formData, "slot"), s.staffId));
 }
 
 export async function actCashCount(formData: FormData) {
