@@ -24,8 +24,11 @@ export interface PaymentEvent {
 export interface PaymentProvider {
   name: string;
   createCharge(req: ChargeRequest): Promise<{ ref: string; payUrl: string }>;
-  /** Verify the signature of a server-to-server notification and parse it. Throws if invalid. */
-  parseWebhook(rawBody: string, headers: Headers): PaymentEvent;
+  /**
+   * Verify the signature of a server-to-server notification and parse it. Throws if invalid.
+   * Null for a genuine notification that is not about money arriving or failing.
+   */
+  parseWebhook(rawBody: string, headers: Headers): PaymentEvent | null;
   /** `chargeId` is what the provider's notification called the payment, when it gave one. */
   refund(ref: string, amountCents: number, chargeId?: string | null): Promise<void>;
 }

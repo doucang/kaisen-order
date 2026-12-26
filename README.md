@@ -41,13 +41,14 @@ npm run build
 | --- | --- |
 | `DATABASE_URL` | Postgres connection string. Unset: embedded database in `.data/`, with sample data. |
 | `SESSION_SECRET` | Signs staff sessions. Required when `DATABASE_URL` is set. |
-| `PAYMENT_PROVIDER` | Defaults to `mock` (test mode). |
+| `PAYMENT_PROVIDER` | `mock` (default, test mode, no money moves) or `hitpay`. |
 | `SEED_OWNER_PIN` | PIN given to the sample owner when the sample store is first created. Set it on anything reachable from the internet. |
 | `DELIVERY_PROVIDER` | Defaults to `mock`: no driver is sent and nothing is charged. `lalamove` books real couriers. |
 | `LALAMOVE_API_KEY`, `LALAMOVE_API_SECRET` | From the Lalamove Partner Portal. Needed when `DELIVERY_PROVIDER=lalamove`. |
 | `LALAMOVE_ENV` | `production` for live orders. Anything else uses Lalamove's sandbox. |
 | `LALAMOVE_MARKET` | Defaults to `MY`. |
 | `ALLOWED_ORIGINS` | Comma-separated hosts of a reverse proxy or tunnel in front of the site. Set before `npm run build`. |
+| `HITPAY_API_KEY`, `HITPAY_SALT`, `SITE_URL` | For HitPay: the API key, the salt of the webhook registered for `payment_request.completed` at `https://<site>/api/payments/webhook/hitpay`, and the site's own https address. `HITPAY_ENV=production` for live payments, otherwise HitPay's sandbox. `HITPAY_CURRENCY` defaults to `MYR`. |
 | `DATA_DIR` | Where the embedded database, the session key and uploads live. Default `.data/` in the project folder. Keep it out of synced folders (iCloud, Dropbox). |
 | `BACKUP_DIR` | Where the daily copy of the embedded database goes. Default `<DATA_DIR>/backups`. Best on another disk or in a synced folder. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Keys for notifications to staff phones. Unset: made on first use and kept in the database. |
@@ -138,7 +139,8 @@ tests           vitest
 
 ## Not built yet
 
-- A real payment company (waiting on the choice of provider).
+- A real payment company. The HitPay adapter (`src/payments/hitpay.ts`) is written from
+  HitPay's documentation and tested against a stand-in; it has not met HitPay's sandbox yet.
 - Dine-in and counter ordering, receipt printing.
 - A Lalamove account: the integration is untested against the real service, and the
   vehicle keys for Malaysia should be checked against `GET /v3/cities`.

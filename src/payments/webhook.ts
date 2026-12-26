@@ -19,5 +19,6 @@ export async function processWebhook(db: DB, providerName: string, rawBody: stri
   } catch {
     return { http: 401, result: "bad_signature" };
   }
+  if (!evt) return { http: 200, result: "ignored" };
   return { http: 200, result: await handlePaymentEvent(db, providerName, evt) };
 }
