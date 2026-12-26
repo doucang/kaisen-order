@@ -136,3 +136,8 @@ td:first-child{min-width:7.5em}
 .steps{list-style:none;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:0;margin:0 0 12px;font-size:13px;color:var(--mut);text-align:center}
 .steps li{border-top:4px solid var(--line);padding-top:6px}
 .steps li.done{border-top-color:var(--ok);color:inherit}.steps li.now{border-top-color:var(--ok);color:inherit;font-weight:900}
+.push{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:0;margin-bottom:12px}
+.pushtext{flex:1 1 220px;display:flex;flex-direction:column;gap:4px}
+.pushacts{display:flex;gap:8px;flex-wrap:wrap}
+.rowform label.check{flex-direction:row;align-items:center;gap:8px;font-size:14px;color:inherit;min-height:40px}
+.rowform input[type=checkbox]{width:22px;height:22px;min-height:22px;flex:none;padding:0}

@@ -5,7 +5,15 @@ import { placeOrder, retryPayment } from "@/core/orders";
 import { redirect } from "next/navigation";
 import { OrderError } from "@/core/types";
 import { getStore } from "@/core/catalog";
+import { headers } from "next/headers";
 import { quoteDelivery } from "@/core/courier";
+import { allow, clientIp } from "@/core/ratelimit";
+
+/** One visitor may not flood the shop. Visitors whose address the proxy did not pass on share a wider allowance. */
+async function calm(what: string, max: number, windowMs: number): Promise<boolean> {
+  const ip = clientIp(await headers());
+  return ip ? allow(`${what}:${ip}`, max, windowMs) : allow(`${what}:unknown`, max * 10, windowMs);
+}
 
 const Input = z.object({
   channel: z.enum(["preorder", "sameday"]),
@@ -38,6 +46,7 @@ export type SubmitResult = { ok: true; url: string } | { ok: false; code: string
 export async function submitOrder(storeSlug: string, raw: unknown): Promise<SubmitResult> {
   const parsed = Input.safeParse(raw);
   if (!parsed.success) return { ok: false, code: "other" };
+  if (!(await calm("order", 8, 10 * 60_000))) return { ok: false, code: "slow_down" };
   try {
     const db = await getDb();
     const { order, payUrl } = await placeOrder(db, storeSlug, parsed.data);
@@ -70,6 +79,7 @@ export type FeeResult = { ok: true; courierFeeCents: number; distanceM: number }
 export async function quoteFee(storeSlug: string, raw: unknown): Promise<FeeResult> {
   const parsed = Where.safeParse(raw);
   if (!parsed.success) return { ok: false, code: "other" };
+  if (!(await calm("quote", 40, 5 * 60_000))) return { ok: false, code: "slow_down" };
   try {
     const store = await getStore(await getDb(), storeSlug);
     if (!store) return { ok: false, code: "other" };

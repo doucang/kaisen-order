@@ -138,6 +138,8 @@ export const payments = pgTable("payments", {
   method: text("method").$type<"online" | "cash" | "counter_qr" | "card" | "credit">().notNull(),
   provider: text("provider"),
   providerRef: text("provider_ref"),
+  /** The provider's id for the money that actually moved, where it differs from the bill's id. Refunds name it. */
+  providerChargeId: text("provider_charge_id"),
   payUrl: text("pay_url"), // where the customer pays; kept so they can come back to it
   amountCents: integer("amount_cents").notNull(),
   feeCents: integer("fee_cents").notNull().default(0),
@@ -167,6 +169,8 @@ export const staff = pgTable("staff", {
   role: text("role").$type<"owner" | "staff" | "driver">().notNull(),
   pinHash: text("pin_hash").notNull(),
   active: boolean("active").notNull().default(true),
+  // Raised when the PIN changes, so sign-ins made with the old one stop working.
+  sessionVer: integer("session_ver").notNull().default(1),
 }, (t) => [uniqueIndex("staff_store_name_uq").on(t.storeId, t.name)]);
 
 export const auditLog = pgTable("audit_log", {
@@ -206,3 +210,58 @@ export const deliveries = pgTable("deliveries", {
   uniqueIndex("deliveries_provider_ref_uq").on(t.provider, t.ref),
   index("deliveries_order_idx").on(t.orderId),
 ]);
+
+/** A staff phone or computer that asked to be told about new orders (Web Push). */
+export const pushSubs = pgTable("push_subs", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  staffId: integer("staff_id").notNull().references(() => staff.id),
+  endpoint: text("endpoint").notNull().unique(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  /** What the device calls itself, so the owner can tell phones apart. */
+  label: text("label").notNull().default(""),
+  fails: integer("fails").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  lastOkAt: timestamp("last_ok_at", { withTimezone: true }),
+}, (t) => [index("push_subs_store_idx").on(t.storeId)]);
+
+/**
+ * Things staff should hear about when nobody has the back office open: a new
+ * paid order, a driver who dropped out, an arrival about to close. Written in
+ * the same transaction as the event, sent afterwards, so none is lost.
+ */
+export const notices = pgTable("notices", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id),
+  kind: text("kind").notNull(),
+  /** owner: only the owner's devices. */
+  audience: text("audience").$type<"all" | "owner">().notNull().default("all"),
+  title: text("title").notNull(),
+  body: text("body").notNull().default(""),
+  url: text("url").notNull().default("/admin"),
+  orderId: integer("order_id"),
+  /** The same event is only announced once. */
+  dedupe: text("dedupe").unique(),
+  tries: integer("tries").notNull().default(0),
+  /** Devices the push services accepted it for. */
+  sentTo: integer("sent_to").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+}, (t) => [index("notices_unsent_idx").on(t.sentAt, t.createdAt)]);
+
+/** Small facts the server keeps for itself: push keys, when the last backup ran. */
+export const kv = pgTable("kv", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/** Wrong PINs, kept so that guessing is slowed down even across restarts. */
+export const loginFails = pgTable("login_fails", {
+  id: serial("id").primaryKey(),
+  at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  ip: text("ip").notNull().default(""),
+  /** Set when the attempt came from a device that had signed in before. */
+  device: text("device"),
+}, (t) => [index("login_fails_at_idx").on(t.at)]);

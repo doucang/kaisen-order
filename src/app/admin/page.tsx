@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
-import { batchItems, batches, orders, products, staff, stores, type OrderStatus } from "@/db/schema";
+import { batchItems, batches, orders, products, pushSubs, staff, stores, type OrderStatus } from "@/db/schema";
 import { expireHolds, type Store } from "@/core/orders";
 import { dayClose, listOrders, OPEN_STATUSES, prepList } from "@/core/reports";
 import { formatMoney } from "@/core/money";
@@ -13,7 +13,12 @@ import Live from "../lib/Live";
 import { deliveryConf, VEHICLES } from "@/core/courier";
 import { syncCouriers } from "@/core/delivery";
 import { activeCourierName, isCourierTest } from "@/delivery";
-import { actBatchClose, actBatchNew, actCashCount, actDelivery, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotBook, actSlotReady, actStockAll, logout } from "./actions";
+import { latestBatch, nextBatchPlan, type BatchPlan } from "@/core/batches";
+import { canBackup, lastBackup } from "@/core/backup";
+import { vapid } from "@/core/push";
+import { actBackupNow, actBatchClose, actBatchEdit, actBatchNew, actBatchRepeat, actCashCount, actDelivery, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotBook, actSlotReady, actStaffAdd, actStaffRemove, actStockAll, actStoreProfile, logout } from "./actions";
+import { actPushRemove } from "./push";
+import PushSetup from "./PushSetup";
 import { CATEGORY_ZH, ERR_ZH, VEHICLE_ZH } from "./labels";
 import OrderCard, { type CourierUi } from "./OrderCard";
 
@@ -51,6 +56,11 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
   // What came in today less what went back, so a refunded test order does not read as takings.
   const net = money(close.onlineCents + close.cashCents - close.refundOnlineCents - close.refundCashCents);
   const err = one(sp.err);
+  const pushKey = (await vapid(db)).publicKey;
+  // Pre-orders need an arrival that is still taking orders. The owner is told when there is none.
+  const taking = await db.select({ id: batches.id }).from(batches).where(and(eq(batches.storeId, store.id), eq(batches.status, "open"), gt(batches.cutoffAt, now)));
+  const last = session.role === "owner" && taking.length === 0 ? await latestBatch(db, store.id) : undefined;
+  const next = last ? nextBatchPlan(last, s.timezone, now) : null;
   return (
     <>
       <div className="top">
@@ -70,11 +80,18 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
           <input type="hidden" name="paused" value={s.sameDayPaused ? "0" : "1"} />
           <button className={`btn block ${s.sameDayPaused ? "pri" : ""}`}>{s.sameDayPaused ? "当天单已暂停，点这里恢复接单" : "暂停接当天单"}</button>
         </form>
+        {next && tab !== "settings" && (
+          <div className="panel" style={{ marginTop: 0, marginBottom: 12 }}>
+            <b>现在没有开着的预订批次，客人订不了预订的菜。</b>
+            <RepeatBatch plan={next} back={`/admin?tab=${tab}`} />
+          </div>
+        )}
+        {tab === "orders" && <PushSetup vapidKey={pushKey} banner />}
         {(tab === "orders" || tab === "prep") && <Live everyMs={20000} waiting={todo + toPack} />}
         {tab === "orders" && <Orders db={db} store={store} today={today} f={one(sp.f) || "todo"} q={one(sp.q).slice(0, 40)} now={now.getTime()} />}
         {tab === "prep" && <Prep db={db} store={store} today={today} date={one(sp.d)} />}
         {tab === "cash" && <Cash db={db} store={store} today={today} date={one(sp.d)} />}
-        {tab === "settings" && <Settings db={db} store={store} owner={session.role === "owner"} />}
+        {tab === "settings" && <Settings db={db} store={store} owner={session.role === "owner"} me={session.staffId} pushKey={pushKey} now={now} />}
       </main>
       <nav className="tabbar">
         {TABS.map(([k, label]) => <a key={k} href={`/admin?tab=${k}`} aria-current={tab === k}>{label}</a>)}
@@ -84,6 +101,18 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const cutoffZh = (local: string) => `${fmtDate("zh", local.slice(0, 10))} ${local.slice(11)}`;
+
+/** One tap opens the same arrival again for next week (or the first week that still lies ahead). */
+function RepeatBatch({ plan, back }: { plan: BatchPlan; back: string }) {
+  return (
+    <form action={actBatchRepeat} style={{ marginTop: 8 }}>
+      <input type="hidden" name="back" value={back} />
+      <p className="note">照上一批的安排开下一批：{fmtDate("zh", plan.arriveDate)} 到货，{cutoffZh(plan.cutoffLocal)} 截单，{plan.fulfilDates.map((d) => fmtDate("zh", d)).join("、")} 可取可送，限量照上一批。开了以后日期和限量都还能改。</p>
+      <ConfirmButton className="btn pri" ask={`开下一批：${fmtDate("zh", plan.arriveDate)} 到货，${cutoffZh(plan.cutoffLocal)} 截单。确定吗？`}>一键开下一批</ConfirmButton>
+    </form>
+  );
+}
 const ROLE_ZH = { owner: "店主", staff: "店员", driver: "司机（已停用）" } as const;
 
 async function Orders({ db, store, today, f, q, now }: { db: DB; store: Store; today: string; f: string; q: string; now: number }) {
@@ -247,20 +276,26 @@ async function Cash({ db, store, today, date }: { db: DB; store: Store; today: s
   );
 }
 
-async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boolean }) {
+async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store: Store; owner: boolean; me: number; pushKey: string; now: Date }) {
   const s = store.settings;
   const list = await db.select().from(products).where(eq(products.storeId, store.id)).orderBy(asc(products.sort), asc(products.id));
   const open = await db.select().from(batches).where(and(eq(batches.storeId, store.id), eq(batches.status, "open"))).orderBy(desc(batches.id));
   const items = open.length ? await db.select().from(batchItems).where(inArray(batchItems.batchId, open.map((b) => b.id))) : [];
   const people = owner ? (await db.select({ id: staff.id, name: staff.name, role: staff.role }).from(staff)
     .where(and(eq(staff.storeId, store.id), eq(staff.active, true))).orderBy(asc(staff.id))).filter((m) => m.role !== "driver") : [];
+  const devices = owner ? await db.select().from(pushSubs).where(eq(pushSubs.storeId, store.id)).orderBy(asc(pushSubs.staffId), asc(pushSubs.id)) : [];
+  const newest = owner ? await latestBatch(db, store.id) : undefined;
+  const plan = newest ? nextBatchPlan(newest, s.timezone, now) : null;
+  const backup = owner && canBackup(db) ? await lastBackup(db) : null;
   const dc = deliveryConf(s);
   const set = !!s.delivery?.pickup?.address;
   const back = <input type="hidden" name="back" value="/admin?tab=settings" />;
   const rm = (c: number | null) => (c == null ? "" : String(c / 100));
   return (
     <>
-      <h2>今天的现货（当天单用）</h2>
+      <h2>新订单通知</h2>
+      <PushSetup vapidKey={pushKey} />
+      <h2 style={{ marginTop: 28 }}>今天的现货（当天单用）</h2>
       <p className="note">留空表示不限量。柜台卖掉了就在这里改小，网上马上跟着变。</p>
       <form action={actStockAll} className="panel" style={{ marginTop: 8 }}>{back}
         <div className="bulk">
@@ -290,10 +325,22 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
               </div>
               <button className="btn pri block" style={{ marginTop: 12 }}>保存这一批的全部限量</button>
             </form>
+            <details style={{ marginTop: 12 }}><summary>改这一批的名称、截单时间或日期</summary>
+              <form action={actBatchEdit} className="rowform" style={{ marginTop: 8 }}>{back}<input type="hidden" name="batchId" value={b.id} />
+                <label>名称（中文）<input name="nameZh" defaultValue={b.nameZh} required /></label>
+                <label>名称（英文）<input name="nameEn" defaultValue={b.nameEn} /></label>
+                <label>到货日<input name="arriveDate" type="date" defaultValue={b.arriveDate} required /></label>
+                <label>截单时间<input name="cutoff" type="datetime-local" defaultValue={toLocalInput(b.cutoffAt, s.timezone)} required /></label>
+                {[0, 1, 2].map((i) => <label key={i}>可取可送的第 {i + 1} 天{i > 0 ? "（没有就留空）" : ""}<input name="fulfilDate" type="date" defaultValue={b.fulfilDates[i] ?? ""} required={i === 0} /></label>)}
+                <button className="btn sm">保存改动</button>
+              </form>
+              <p className="note">已经有客人订了的日期不能拿掉。</p>
+            </details>
             <form action={actBatchClose} style={{ marginTop: 12 }}>{back}<input type="hidden" name="batchId" value={b.id} /><ConfirmButton className="btn sm" ask="现在截单后，客人就不能再预订这一批了。确定吗？">现在截单</ConfirmButton></form>
           </div>
         ))}
-        <details className="panel"><summary><b>开新一批</b></summary>
+        {plan && <div className="panel"><b>开下一批</b><RepeatBatch plan={plan} back="/admin?tab=settings" /></div>}
+        <details className="panel"><summary><b>{plan ? "自己填日期开一批" : "开新一批"}</b></summary>
           <form action={actBatchNew} className="rowform" style={{ marginTop: 8 }}>{back}
             <label>名称（中文）<input name="nameZh" defaultValue="本周到货" /></label>
             <label>名称（英文）<input name="nameEn" defaultValue="This week's arrival" /></label>
@@ -372,14 +419,51 @@ async function Settings({ db, store, owner }: { db: DB; store: Store; owner: boo
           <button className="btn sea">保存规则</button>
         </form>
 
-        <h2 style={{ marginTop: 28 }}>登录密码</h2>
-        <p className="note">每个人一个密码，6 到 8 位数字。改完后，那个人下次登录就用新密码。</p>
+        <h2 style={{ marginTop: 28 }}>店名</h2>
+        <form action={actStoreProfile} className="rowform">{back}
+          <label>店名（中文）<input name="nameZh" defaultValue={store.nameZh} required maxLength={40} /></label>
+          <label>店名（英文）<input name="nameEn" defaultValue={store.nameEn} maxLength={60} /></label>
+          <button className="btn sm">保存店名</button>
+        </form>
+
+        <h2 style={{ marginTop: 28 }}>店员和登录密码</h2>
+        <p className="note">每个人一个密码，6 到 8 位数字，不能和别人的一样。改密码或移除后，那个人已经登录的手机会马上被退出。</p>
         {people.map((m) => (
-          <form action={actPin} className="rowform" key={m.id} style={{ marginTop: 8 }}>{back}<input type="hidden" name="staffId" value={m.id} />
-            <label>{m.name}（{ROLE_ZH[m.role]}）的新密码<input name="pin" type="password" inputMode="numeric" pattern="\d{6,8}" autoComplete="new-password" required /></label>
-            <button className="btn sm">改密码</button>
-          </form>
+          <div className="panel" key={m.id} style={{ marginTop: 8 }}>
+            <b>{m.name}</b> <span className="note">{ROLE_ZH[m.role]}{m.id === me ? "，就是你" : ""}</span>
+            <form action={actPin} className="rowform" style={{ marginTop: 8 }}>{back}<input type="hidden" name="staffId" value={m.id} />
+              <label>新密码<input name="pin" type="password" inputMode="numeric" pattern="\d{6,8}" autoComplete="new-password" required aria-label={`${m.name} 的新密码`} /></label>
+              <button className="btn sm">改密码</button>
+            </form>
+            {m.id !== me && (
+              <form action={actStaffRemove} style={{ marginTop: 8 }}>{back}<input type="hidden" name="staffId" value={m.id} />
+                <ConfirmButton className="btn sm" ask={`移除 ${m.name} 后，这个人马上不能登录，手机也不再收到通知。确定吗？`}>移除 {m.name}</ConfirmButton>
+              </form>
+            )}
+          </div>
         ))}
+        <details className="panel"><summary><b>加一个人</b></summary>
+          <form action={actStaffAdd} className="rowform" style={{ marginTop: 8 }}>{back}
+            <label>名字<input name="name" required maxLength={30} /></label>
+            <label>登录密码（6 到 8 位数字）<input name="pin" type="password" inputMode="numeric" pattern="\d{6,8}" autoComplete="new-password" required /></label>
+            <label>身份<select name="role" defaultValue="staff"><option value="staff">店员（接单、备货、退款）</option><option value="owner">店主（另外能改设置和密码）</option></select></label>
+            <button className="btn sm">加进来</button>
+          </form>
+        </details>
+
+        <h2 style={{ marginTop: 28 }}>会收到通知的设备</h2>
+        {devices.length === 0 ? <p className="note">还没有设备开启通知。每个人在自己的手机上打开后台，点“开启通知”就行。</p> : (
+          <table><tbody>{devices.map((d) => (
+            <tr key={d.id}><td>{people.find((m) => m.id === d.staffId)?.name ?? "已移除的人"}<div className="note">{d.label || "设备"}{d.lastOkAt ? ` · 上次送达 ${fmtDate("zh", localParts(d.lastOkAt, s.timezone).date)} ${fmtTime(d.lastOkAt, s.timezone)}` : " · 还没送达过"}</div></td>
+              <td className="n"><form action={actPushRemove}><input type="hidden" name="id" value={d.id} /><button className="btn sm">不再通知</button></form></td></tr>
+          ))}</tbody></table>
+        )}
+
+        <h2 style={{ marginTop: 28 }}>数据备份</h2>
+        {canBackup(db) ? <>
+          <p className="note">每天凌晨 4 点后自动备份一次，留最近 14 份。{backup ? `上一次：${fmtDate("zh", localParts(new Date(backup.at), s.timezone).date)} ${fmtTime(new Date(backup.at), s.timezone)}，${(backup.bytes / 1048576).toFixed(1)} MB。` : "还没有备份过。"}</p>
+          <form action={actBackupNow} style={{ marginTop: 8 }}>{back}<button className="btn sm">现在备份一次</button></form>
+        </> : <p className="note">数据放在单独的数据库服务器上，由那台服务器自己备份。</p>}
       </>}
     </>
   );

@@ -48,6 +48,11 @@ npm run build
 | `LALAMOVE_ENV` | `production` for live orders. Anything else uses Lalamove's sandbox. |
 | `LALAMOVE_MARKET` | Defaults to `MY`. |
 | `ALLOWED_ORIGINS` | Comma-separated hosts of a reverse proxy or tunnel in front of the site. Set before `npm run build`. |
+| `DATA_DIR` | Where the embedded database, the session key and uploads live. Default `.data/` in the project folder. Keep it out of synced folders (iCloud, Dropbox). |
+| `BACKUP_DIR` | Where the daily copy of the embedded database goes. Default `<DATA_DIR>/backups`. Best on another disk or in a synced folder. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Keys for notifications to staff phones. Unset: made on first use and kept in the database. |
+| `PUSH_SUBJECT` | Contact address sent to the push services (`mailto:` or `https:`). Unset: the site's own address. |
+| `KAISEN_SCHEDULER` | `off` stops the housekeeping loop in this process (for a second instance). |
 | `MOCK_PAYMENT_SECRET` | Signs test-mode payment notifications. |
 | `GOOGLE_MAPS_BROWSER_KEY` | Optional. Turns the delivery address into a Google address search with a map pin. Read at request time, so a restart is enough. Restrict the key on Google's side to this site's addresses and to Maps JavaScript API, Places API (New) and Geocoding API. Unset: the address is typed by hand and the customer shares the phone's location for the pin. |
 | `GOOGLE_MAPS_MAP_ID` | Optional map style id for the pin map. Unset: Google's demo map id. |
@@ -99,6 +104,24 @@ Migrations in `drizzle/` are applied on start. After changing
 - Cash, fixed fees per postcode zone and delivering without a courier are still
   in the code and off by default (设置 → 配送).
 
+## What runs by itself
+
+The server process runs a housekeeping round every 20 seconds (`src/core/scheduler.ts`, started from `src/instrumentation.ts`):
+unpaid orders past their hold are released, active courier trips are checked, reminders are raised, and the day's backup is taken.
+`GET /api/health` reports when the last round and the last backup finished.
+
+**Notifications to staff.** A new paid order, an order paid after selling out, a courier that fell through or is slow, a time
+slot about to start with unpacked orders, and (owners only) an arrival about to close with no next one open or repeated wrong
+sign-in attempts. Each is written in the same transaction as the event and pushed to every device that switched notifications on
+in the back office (Web Push). On an iPhone the back office must first be added to the home screen.
+
+**Backups.** With the embedded database, one full copy a day from 04:00 store time into `BACKUP_DIR`, the newest 14 kept, plus
+"back up now" in the settings. To put one back: stop the site, `node scripts/restore.mjs <file>`, start it again. With
+`DATABASE_URL` the database server keeps its own backups.
+
+**Sign-in.** A PIN per person. Wrong guesses are counted per address and, for devices that have signed in before, per device,
+so strangers guessing cannot lock out the staff's own phones. Changing a PIN or removing someone signs them out everywhere.
+
 ## Layout
 
 ```
@@ -121,7 +144,7 @@ tests           vitest
   vehicle keys for Malaysia should be checked against `GET /v3/cities`.
 - Delivery photo shown on the order page, automatic WhatsApp messages.
 - Charging the customer for a second delivery after a failed one (arranged by hand today).
-- Editing an order's items after it is placed, product photo upload, adding and
-  removing staff, product option editing (options are set in sample data).
-- Sign-in throttling is per server process and there is no rate limit on
-  placing orders.
+- Editing an order's items after it is placed, product photo upload, product option
+  editing (options are set in sample data). Staff can move an order to another time in
+  the core (`rescheduleOrder`), the button for it is not in the back office yet.
+- Limits on placing orders are per server process; with several instances they belong in the proxy.

@@ -6,6 +6,7 @@ import { getCourier } from "@/delivery";
 import type { CourierProvider, CourierState, CourierStatus } from "@/delivery/provider";
 import { courierProblem, deliveryConf, quoteDelivery } from "./courier";
 import { advanceOrder, audit, cancelOrder, chargedCents, loadForStaff, setStatus } from "./orders";
+import { noticeAdded, notify } from "./notify";
 import { localParts } from "./time";
 import { OrderError } from "./types";
 
@@ -83,7 +84,7 @@ export async function bookCourier(
  * drops out leaves the order packed and waiting for another call.
  */
 export async function applyCourierState(db: DB, provider: string, state: CourierState): Promise<"applied" | "unknown_ref" | "ignored"> {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx): Promise<"applied" | "unknown_ref" | "ignored"> => {
     const [d] = await tx.select().from(deliveries).where(and(eq(deliveries.provider, provider), eq(deliveries.ref, state.ref))).for("update");
     if (!d) return "unknown_ref";
     // Notifications can arrive late or twice; a finished delivery does not reopen.
@@ -106,10 +107,20 @@ export async function applyCourierState(db: DB, provider: string, state: Courier
     } else if (["canceled", "rejected", "expired"].includes(state.status) && o.status === "out_for_delivery") {
       await setStatus(tx, o.id, "ready");
     }
+    // A trip that fell through leaves a packed order sitting in the shop until someone calls again.
+    if (["canceled", "rejected", "expired"].includes(state.status) && ["confirmed", "ready", "out_for_delivery"].includes(o.status)) {
+      const why = state.status === "expired" ? "一直没有司机接单" : state.status === "rejected" ? "司机接单后退单了" : "这一趟被取消了";
+      await notify(tx, {
+        storeId: d.storeId, kind: "courier_failed", title: `${o.code} 的车没叫成，请重新叫车`, body: `${why}。东西还在店里的话，打开订单按“重新叫车”。`,
+        url: `/admin?q=${o.code}`, orderId: o.id, dedupe: `courier_failed:${d.id}`,
+      });
+    }
     if (state.feeCents != null) await tx.update(orders).set({ deliveryCostCents: state.feeCents }).where(eq(orders.id, o.id));
     await audit(tx, d.storeId, "courier_" + state.status, o.id, null, { ref: d.ref, driver: state.driver?.name ?? null });
     return "applied";
   });
+  noticeAdded();
+  return result;
 }
 
 async function active(db: DB, storeId: number, orderId: number): Promise<Delivery> {

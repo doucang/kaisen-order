@@ -1,35 +1,36 @@
 "use server";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
-import { auditLog, batchItems, batches, products, staff, stores, type OrderStatus } from "@/db/schema";
+import { auditLog, batchItems, batches, products, pushSubs, staff, stores, type OrderStatus } from "@/db/schema";
 import { hashPin, verifyPin, type Session } from "@/core/auth";
 import { advanceOrder, confirmCashOrder, refundOrder, type RefundMode } from "@/core/orders";
 import { bookCourier, cancelCourier, cancelOrderAndCourier, returnToStore, tipCourier } from "@/core/delivery";
 import { deliveryConf } from "@/core/courier";
 import { listOrders, recordCashCount } from "@/core/reports";
-import { zonedToUtc } from "@/core/time";
+import { editBatch, latestBatch, nextBatchPlan, openBatch, type BatchPlan } from "@/core/batches";
+import { runBackup } from "@/core/backup";
 import { OrderError, type StoreSettings, type Zone } from "@/core/types";
-import { endSession, requireStaff, startSession, type Role } from "../lib/session";
+import { loginAllowed, recordLoginFail, staffByPin, type Caller } from "@/core/login";
+import { noticeAdded } from "@/core/notify";
+import { clientIp } from "@/core/ratelimit";
+import { endSession, knownDevice, rememberDevice, requireStaff, startSession, type Role } from "../lib/session";
 
 // ---- sign in ----
 
-const fails: number[] = [];
-
 export async function login(formData: FormData) {
-  const now = Date.now();
-  while (fails.length && fails[0] < now - 10 * 60_000) fails.shift();
-  if (fails.length >= 8) redirect("/admin/login?err=locked");
-  const pin = String(formData.get("pin") ?? "");
   const db = await getDb();
-  // Deliveries go by courier now; driver sign-ins from the earlier version no longer open anything.
-  const all = (await db.select().from(staff).where(eq(staff.active, true))).filter((s) => s.role !== "driver");
-  const who = /^\d{4,8}$/.test(pin) ? all.find((s) => verifyPin(pin, s.pinHash)) : undefined;
-  if (!who) {
-    fails.push(now);
+  const who: Caller = { ip: clientIp(await headers()), device: await knownDevice() };
+  if (!(await loginAllowed(db, who))) redirect("/admin/login?err=locked");
+  const me = await staffByPin(db, String(formData.get("pin") ?? ""));
+  if (!me) {
+    await recordLoginFail(db, who);
+    noticeAdded();
     redirect("/admin/login?err=pin");
   }
-  await startSession({ staffId: who.id, storeId: who.storeId, role: who.role, name: who.name });
+  await startSession({ staffId: me.id, storeId: me.storeId, role: me.role, name: me.name, v: me.sessionVer });
+  await rememberDevice();
   redirect("/admin");
 }
 
@@ -280,39 +281,112 @@ export async function actBatchClose(formData: FormData) {
   });
 }
 
+const planOf = (formData: FormData): BatchPlan => ({
+  nameZh: str(formData, "nameZh"), nameEn: str(formData, "nameEn"), arriveDate: str(formData, "arriveDate"),
+  cutoffLocal: str(formData, "cutoff"), fulfilDates: formData.getAll("fulfilDate").map((d) => String(d)),
+});
+const tz = async (db: DB, s: Session) => (await db.select().from(stores).where(eq(stores.id, s.storeId)))[0].settings.timezone;
+
 /** Open a new arrival for pre-order. Limits start as a copy of the previous arrival's. */
 export async function actBatchNew(formData: FormData) {
   await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
-    const [store] = await db.select().from(stores).where(eq(stores.id, s.storeId));
-    const arriveDate = str(formData, "arriveDate");
-    const cutoff = str(formData, "cutoff");
-    const D = /^\d{4}-\d{2}-\d{2}$/;
-    const fulfilDates = [...new Set(formData.getAll("fulfilDate").map((d) => String(d).trim()).filter(Boolean))].sort();
-    if (!D.test(arriveDate) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(cutoff) || !fulfilDates.length || !fulfilDates.every((d) => D.test(d))) throw new OrderError("bad_batch");
-    const [prev] = await db.select().from(batches).where(eq(batches.storeId, s.storeId)).orderBy(desc(batches.id)).limit(1);
-    const [b] = await db.insert(batches).values({
-      storeId: s.storeId, nameZh: str(formData, "nameZh") || "到货", nameEn: str(formData, "nameEn") || "Arrival",
-      arriveDate, cutoffAt: zonedToUtc(cutoff, store.settings.timezone), fulfilDates,
-    }).returning();
-    if (prev) {
-      const items = await db.select().from(batchItems).where(eq(batchItems.batchId, prev.id));
-      if (items.length) await db.insert(batchItems).values(items.map((i) => ({ batchId: b.id, productId: i.productId, quota: i.quota })));
-    }
-    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "batch_opened", detail: { batchId: b.id } });
+    await openBatch(db, s.storeId, await tz(db, s), planOf(formData), s.staffId);
   });
 }
 
-/** The owner sets a new sign-in PIN for themselves or another staff member. */
+/** One tap: the same arrival again, as many weeks later as it takes to lie ahead. */
+export async function actBatchRepeat(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const prev = await latestBatch(db, s.storeId);
+    if (!prev) throw new OrderError("no_batch");
+    const zone = await tz(db, s);
+    await openBatch(db, s.storeId, zone, nextBatchPlan(prev, zone), s.staffId);
+  });
+}
+
+/** Fix an open arrival: its name, cut-off or days. */
+export async function actBatchEdit(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    await editBatch(db, s.storeId, await tz(db, s), num(formData, "batchId"), planOf(formData), s.staffId);
+  });
+}
+
+// ---- people ----
+
+const PIN = /^\d{6,8}$/;
+async function pinFree(db: DB, pin: string, exceptId = 0) {
+  // Sign-in is by PIN alone, so no two people anywhere on this site can share one.
+  const all = await db.select().from(staff).where(eq(staff.active, true));
+  if (all.some((x) => x.id !== exceptId && verifyPin(pin, x.pinHash))) throw new OrderError("pin_taken");
+}
+
+/** The owner sets a new sign-in PIN for themselves or another staff member. Sign-ins made with the old one stop working. */
 export async function actPin(formData: FormData) {
   await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
     const pin = str(formData, "pin");
-    if (!/^\d{6,8}$/.test(pin)) throw new OrderError("bad_pin");
-    const all = await db.select().from(staff).where(eq(staff.storeId, s.storeId));
-    const target = all.find((x) => x.id === num(formData, "staffId"));
+    if (!PIN.test(pin)) throw new OrderError("bad_pin");
+    const [target] = await db.select().from(staff).where(and(eq(staff.id, num(formData, "staffId")), eq(staff.storeId, s.storeId), eq(staff.active, true)));
     if (!target) throw new OrderError("bad_pin");
-    // Sign-in is by PIN alone, so two people cannot share one.
-    if (all.some((x) => x.id !== target.id && verifyPin(pin, x.pinHash))) throw new OrderError("pin_taken");
-    await db.update(staff).set({ pinHash: hashPin(pin) }).where(eq(staff.id, target.id));
+    await pinFree(db, pin, target.id);
+    const ver = target.sessionVer + 1;
+    await db.update(staff).set({ pinHash: hashPin(pin), sessionVer: ver }).where(eq(staff.id, target.id));
     await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "pin_changed", detail: { staffId: target.id } });
+    // Changing one's own PIN must not sign this device out.
+    if (target.id === s.staffId) await startSession({ staffId: s.staffId, storeId: s.storeId, role: s.role, name: s.name, v: ver });
+  });
+}
+
+export async function actStaffAdd(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const name = str(formData, "name").slice(0, 30);
+    const pin = str(formData, "pin");
+    const role = str(formData, "role") === "owner" ? "owner" : "staff";
+    if (!name) throw new OrderError("bad_staff");
+    if (!PIN.test(pin)) throw new OrderError("bad_pin");
+    await pinFree(db, pin);
+    const [same] = await db.select().from(staff).where(and(eq(staff.storeId, s.storeId), eq(staff.name, name)));
+    if (same?.active) throw new OrderError("staff_name_taken");
+    // Someone who left and came back gets the old record again, so past orders keep one name.
+    const [row] = same
+      ? await db.update(staff).set({ active: true, role, pinHash: hashPin(pin), sessionVer: same.sessionVer + 1 }).where(eq(staff.id, same.id)).returning()
+      : await db.insert(staff).values({ storeId: s.storeId, name, role, pinHash: hashPin(pin) }).returning();
+    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "staff_added", detail: { staffId: row.id, name, role } });
+  });
+}
+
+/** Someone left: their PIN stops working at once, on every device, and their phones stop getting notifications. */
+export async function actStaffRemove(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const id = num(formData, "staffId");
+    if (id === s.staffId) throw new OrderError("staff_self");
+    const [target] = await db.select().from(staff).where(and(eq(staff.id, id), eq(staff.storeId, s.storeId), eq(staff.active, true)));
+    if (!target) throw new OrderError("bad_staff");
+    await db.update(staff).set({ active: false, sessionVer: target.sessionVer + 1 }).where(eq(staff.id, id));
+    await db.delete(pushSubs).where(eq(pushSubs.staffId, id));
+    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "staff_removed", detail: { staffId: id, name: target.name } });
+  });
+}
+
+// ---- the shop itself ----
+
+export async function actStoreProfile(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const nameZh = str(formData, "nameZh").slice(0, 40), nameEn = str(formData, "nameEn").slice(0, 60);
+    if (!nameZh) throw new OrderError("bad_settings");
+    await db.update(stores).set({ nameZh, nameEn: nameEn || nameZh }).where(eq(stores.id, s.storeId));
+    await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "store_renamed", detail: { nameZh, nameEn } });
+  });
+}
+
+/** Take a copy of the data right now, for example before a big change to the menu. */
+export async function actBackupNow(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    try {
+      if (!(await runBackup(db, await tz(db, s)))) throw new OrderError("backup_failed");
+    } catch (e) {
+      if (e instanceof OrderError) throw e;
+      console.error("backup failed", e);
+      throw new OrderError("backup_failed");
+    }
   });
 }

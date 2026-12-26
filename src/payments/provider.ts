@@ -13,6 +13,8 @@ export interface PaymentEvent {
   status: "succeeded" | "failed";
   amountCents: number;
   feeCents?: number;
+  /** The provider's id for the money that moved, when a refund must name it rather than the bill. */
+  chargeId?: string;
 }
 
 /**
@@ -24,5 +26,6 @@ export interface PaymentProvider {
   createCharge(req: ChargeRequest): Promise<{ ref: string; payUrl: string }>;
   /** Verify the signature of a server-to-server notification and parse it. Throws if invalid. */
   parseWebhook(rawBody: string, headers: Headers): PaymentEvent;
-  refund(ref: string, amountCents: number): Promise<void>;
+  /** `chargeId` is what the provider's notification called the payment, when it gave one. */
+  refund(ref: string, amountCents: number, chargeId?: string | null): Promise<void>;
 }

@@ -198,12 +198,13 @@ describe("delivery", () => {
   });
 
   it("charges by postcode zone, enforces the minimum and waives the fee over the threshold", async () => {
-    const d = { fulfil: "delivery" as const, slot: "11:00-13:00", address: "1 Jalan Sample" };
+    const d = { fulfil: "delivery" as const, slot: "11:00-13:00", address: "1 Jalan Sample", phone: "012-555 0100" };
     const near = await placeOrder(db, "kaisen", pre({ ...d, postcode: "55100" }), NOW);
     expect(near.order.deliveryFeeCents).toBe(800);
     const far = await placeOrder(db, "kaisen", pre({ ...d, postcode: "68000" }), NOW);
     expect(far.order.deliveryFeeCents).toBe(1500);
     const free = await placeOrder(db, "kaisen", pre({ ...d, postcode: "55100", items: [{ productId: P.family, qty: 2 }] }), NOW);
+    d.phone = "012-555 0101"; // one number may only have three orders waiting for payment
     expect(free.order.deliveryFeeCents).toBe(0);
     expect(await code(() => placeOrder(db, "kaisen", pre({ ...d, postcode: "10000" }), NOW))).toBe("no_zone");
     expect(await code(() => placeOrder(db, "kaisen", pre({ ...d, postcode: "55100", items: [{ productId: P.rice, qty: 1 }] }), NOW))).toBe("below_delivery_min");
@@ -212,9 +213,21 @@ describe("delivery", () => {
 
   it("stops taking orders for a full slot", async () => {
     const d = { fulfil: "delivery" as const, slot: "11:00-13:00", address: "1 Jalan Sample", postcode: "55100", items: [{ productId: P.bowl, qty: 2 }] };
-    for (let i = 0; i < 8; i++) await placeOrder(db, "kaisen", pre(d), NOW);
+    for (let i = 0; i < 8; i++) await placeOrder(db, "kaisen", pre({ ...d, phone: `012-555 02${10 + i}` }), NOW);
     expect(await code(() => placeOrder(db, "kaisen", pre(d), NOW))).toBe("slot_full");
     await placeOrder(db, "kaisen", pre({ ...d, slot: "17:00-19:00" }), NOW);
+  });
+
+  it("lets one phone number hold only three unpaid orders at a time", async () => {
+    const small = { items: [{ productId: P.bowl, qty: 1 }] };
+    const first = await placeOrder(db, "kaisen", pre(small), NOW);
+    await placeOrder(db, "kaisen", pre(small), NOW);
+    await placeOrder(db, "kaisen", pre(small), NOW);
+    expect(await code(() => placeOrder(db, "kaisen", pre(small), NOW))).toBe("too_many_unpaid");
+    // Someone else is not affected, and paying one frees a place.
+    await placeOrder(db, "kaisen", pre({ ...small, phone: "012-555 0199" }), NOW);
+    await pay(first.order.id);
+    await placeOrder(db, "kaisen", pre(small), NOW);
   });
 });
 

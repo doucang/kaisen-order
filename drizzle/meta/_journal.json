@@ -22,6 +22,13 @@
       "when": 1798000598802,
       "tag": "0002_cuddly_wallop",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798260601710,
+      "tag": "0003_strengthen",
+      "breakpoints": true
     }
   ]
 }

@@ -9,6 +9,7 @@ import { getProvider } from "@/payments";
 import type { PaymentEvent } from "@/payments/provider";
 import { normalizePhone } from "./money";
 import { customerFee, deliveryConf, quoteDelivery } from "./courier";
+import { noticeAdded, notifyOrder } from "./notify";
 import { hm, localParts, slotStart } from "./time";
 import type { CourierProvider } from "@/delivery/provider";
 import { OrderError, type ChosenOption, type Lang, type StoreSettings, type Zone } from "./types";
@@ -193,6 +194,10 @@ export interface PlacedOrder { order: Order; payUrl: string | null }
  *   the provider notifies the server (see handlePaymentEvent).
  * - Cash: the order waits for staff; it takes stock only when staff confirm it.
  */
+/** Orders one phone number may have waiting for payment at once, and how many the whole shop may. */
+export const MAX_UNPAID_PER_PHONE = 3;
+export const MAX_UNPAID_PER_STORE = 60;
+
 export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInput, now = new Date(), courier?: CourierProvider): Promise<PlacedOrder> {
   await expireHolds(db, now);
   const [store] = await db.select().from(stores).where(eq(stores.slug, storeSlug));
@@ -203,6 +208,11 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
   if (!name) throw new OrderError("name_required");
   if (phone.length < 9 || phone.length > 15) throw new OrderError("phone_invalid");
   if (input.payMethod === "cash" && !s.acceptCash) throw new OrderError("cash_off");
+
+  // Unpaid orders hold stock for a while. Neither one phone number nor a flood of made-up ones may tie up the shelf.
+  const holding = await db.select({ phone: orders.customerPhone }).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.status, "pending_payment")));
+  if (holding.filter((h) => h.phone === phone).length >= MAX_UNPAID_PER_PHONE) throw new OrderError("too_many_unpaid");
+  if (holding.length >= MAX_UNPAID_PER_STORE) throw new OrderError("busy");
 
   // A courier delivery is priced by the courier for this address, before anything is written.
   const byQuote = input.fulfil === "delivery" && deliveryConf(s).pricing === "quote";
@@ -260,11 +270,16 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
     }).returning();
     await tx.insert(orderItems).values(lines.map((l) => ({ orderId: created.id, ...l })));
     if (online) await reserveStock(tx, created, lines);
+    // A cash order waits for staff, so staff are told now. A paid order is announced when the money arrives.
+    else await notifyOrder(tx, created, "cash_pending");
     await audit(tx, store.id, "order_placed", created.id, null, { payMethod: input.payMethod, channel: input.channel });
     return { ...created, stockHeld: online };
   });
 
-  if (order.payMethod !== "online") return { order, payUrl: null };
+  if (order.payMethod !== "online") {
+    noticeAdded();
+    return { order, payUrl: null };
+  }
   try {
     return { order, payUrl: await openCharge(db, storeSlug, order) };
   } catch (e) {
@@ -340,7 +355,7 @@ export type EventResult = "applied" | "duplicate" | "unknown_ref" | "amount_mism
  *   order is flagged refund_due so staff return the money.
  */
 export async function handlePaymentEvent(db: DB, provider: string, evt: PaymentEvent): Promise<EventResult> {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx): Promise<EventResult> => {
     const first = await tx.insert(paymentEvents).values({ provider, eventId: evt.eventId, payload: evt })
       .onConflictDoNothing().returning({ id: paymentEvents.id });
     if (!first.length) return "duplicate";
@@ -357,14 +372,16 @@ export async function handlePaymentEvent(db: DB, provider: string, evt: PaymentE
     }
     if (evt.amountCents !== pay.amountCents) {
       await audit(tx, pay.storeId, "amount_mismatch", pay.orderId, null, { billed: pay.amountCents, notified: evt.amountCents });
+      await notifyOrder(tx, order, "amount_mismatch");
       return "amount_mismatch";
     }
-    await tx.update(payments).set({ status: "succeeded", feeCents: evt.feeCents ?? 0, settledAt: new Date() })
+    await tx.update(payments).set({ status: "succeeded", feeCents: evt.feeCents ?? 0, settledAt: new Date(), providerChargeId: evt.chargeId ?? null })
       .where(eq(payments.id, pay.id));
 
     if (order.status === "pending_payment") {
       await setStatus(tx, order.id, "confirmed", { holdExpiresAt: null });
       await audit(tx, order.storeId, "paid_online", order.id, null, { ref: evt.ref });
+      await notifyOrder(tx, order, "paid");
       return "applied";
     }
     if (order.status === "expired" || order.status === "cancelled") {
@@ -373,19 +390,25 @@ export async function handlePaymentEvent(db: DB, provider: string, evt: PaymentE
         await tx.transaction((sp) => reserveStock(sp, order, lines));
         await setStatus(tx, order.id, "confirmed", { holdExpiresAt: null });
         await audit(tx, order.storeId, "paid_after_expiry", order.id, null);
+        await notifyOrder(tx, order, "paid");
         return "applied";
       } catch (e) {
         if (!(e instanceof OrderError)) throw e;
         await setStatus(tx, order.id, "refund_due");
         await audit(tx, order.storeId, "paid_but_sold_out", order.id, null);
+        await notifyOrder(tx, order, "refund_due");
         return "refund_due";
       }
     }
     // A second successful charge for an order that is already settled (the customer paid
     // on two payment pages): keep the money on record so staff can see it and refund it.
     await audit(tx, order.storeId, "extra_payment", order.id, null, { ref: evt.ref, amountCents: evt.amountCents });
+    await notifyOrder(tx, order, "extra_payment");
     return "applied";
   });
+  // The messages written above are committed now; send them without waiting for the next round.
+  noticeAdded();
+  return result;
 }
 
 // ---------- staff actions ----------
@@ -500,7 +523,7 @@ export async function refundOrder(db: DB, storeId: number, orderId: number, amou
   });
   if (!charge) return;
   try {
-    await getProvider(charge.provider!).refund(charge.providerRef!, amountCents);
+    await getProvider(charge.provider!).refund(charge.providerRef!, amountCents, charge.providerChargeId);
   } catch (e) {
     await db.update(payments).set({ status: "failed" }).where(eq(payments.id, refundId));
     await audit(db, storeId, "refund_failed", orderId, staffId, { error: String(e) });
@@ -510,6 +533,24 @@ export async function refundOrder(db: DB, storeId: number, orderId: number, amou
     await tx.update(payments).set({ status: "succeeded", settledAt: new Date() }).where(eq(payments.id, refundId));
     const o = await loadForStaff(tx, storeId, orderId);
     if (o.status === "refund_due" && (await paidCents(tx, o.id)) === 0) await setStatus(tx, o.id, "cancelled");
+  });
+}
+
+/**
+ * Staff move an order to another day or time slot, after agreeing it with the
+ * customer. The slot's usual limit is not applied: it is the store's call.
+ */
+export async function rescheduleOrder(db: DB, storeId: number, orderId: number, fulfilDate: string, slot: string, staffId: number, now = new Date()) {
+  const [store] = await db.select().from(stores).where(eq(stores.id, storeId));
+  const s = store.settings;
+  await db.transaction(async (tx) => {
+    const o = await loadForStaff(tx, storeId, orderId);
+    if (!["confirmed", "ready"].includes(o.status)) throw new OrderError("bad_status");
+    const slots = o.fulfil === "delivery" ? s.deliverySlots : s.pickupSlots;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fulfilDate) || fulfilDate < localParts(now, s.timezone).date || !slots.includes(slot)) throw new OrderError("bad_slot");
+    if (fulfilDate === o.fulfilDate && slot === o.slot) return;
+    await tx.update(orders).set({ fulfilDate, slot, updatedAt: new Date() }).where(eq(orders.id, o.id));
+    await audit(tx, storeId, "rescheduled", o.id, staffId, { from: `${o.fulfilDate} ${o.slot}`, to: `${fulfilDate} ${slot}` });
   });
 }
 
