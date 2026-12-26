@@ -10,7 +10,7 @@ import type { PaymentEvent } from "@/payments/provider";
 import { normalizePhone } from "./money";
 import { customerFee, deliveryConf, quoteDelivery } from "./courier";
 import { noticeAdded, notifyOrder } from "./notify";
-import { hm, localParts, slotStart } from "./time";
+import { hm, localParts, slotEnd, slotStart } from "./time";
 import type { CourierProvider } from "@/delivery/provider";
 import { OrderError, type ChosenOption, type Lang, type StoreSettings, type Zone } from "./types";
 
@@ -547,7 +547,10 @@ export async function rescheduleOrder(db: DB, storeId: number, orderId: number, 
     const o = await loadForStaff(tx, storeId, orderId);
     if (!["confirmed", "ready"].includes(o.status)) throw new OrderError("bad_status");
     const slots = o.fulfil === "delivery" ? s.deliverySlots : s.pickupSlots;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(fulfilDate) || fulfilDate < localParts(now, s.timezone).date || !slots.includes(slot)) throw new OrderError("bad_slot");
+    const local = localParts(now, s.timezone);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fulfilDate) || fulfilDate < local.date || !slots.includes(slot)) throw new OrderError("bad_slot");
+    // A slot that has already ended today is not a time anyone can still come.
+    if (fulfilDate === local.date && slotEnd(slot) <= local.minutes) throw new OrderError("bad_slot");
     if (fulfilDate === o.fulfilDate && slot === o.slot) return;
     await tx.update(orders).set({ fulfilDate, slot, updatedAt: new Date() }).where(eq(orders.id, o.id));
     await audit(tx, storeId, "rescheduled", o.id, staffId, { from: `${o.fulfilDate} ${o.slot}`, to: `${fulfilDate} ${slot}` });

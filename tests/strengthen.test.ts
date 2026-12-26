@@ -248,6 +248,9 @@ describe("changing an order's time", () => {
     expect(moved.slot).toBe("17:00-20:00");
     expect(await code(() => rescheduleOrder(db, storeId, order.id, order.fulfilDate, "03:00-04:00", staffId, NOW))).not.toBe("no_error");
     expect(await code(() => rescheduleOrder(db, storeId, order.id, "2026-12-01", "17:00-20:00", staffId, NOW))).not.toBe("no_error");
+    // 14:00 today: the 12:00-14:00 slot is over, the evening one is not.
+    expect(await code(() => rescheduleOrder(db, storeId, order.id, "2026-12-22", "12:00-14:00", staffId, NOW))).toBe("bad_slot");
+    await rescheduleOrder(db, storeId, order.id, "2026-12-22", "17:00-20:00", staffId, NOW);
     const { order: unpaid } = await placeOrder(db, "kaisen", pre({ phone: "012-555 0122" }), NOW);
     expect(await code(() => rescheduleOrder(db, storeId, unpaid.id, order.fulfilDate, "17:00-20:00", staffId, NOW))).toBe("bad_status");
   });
