@@ -10,6 +10,7 @@ import type { Lang } from "@/core/types";
 import { tr, pick } from "@/i18n";
 import { getOrderByToken } from "@/core/reports";
 import Shop, { type Again } from "./Shop";
+import MyOrders from "./MyOrders";
 
 export const dynamic = "force-dynamic";
 
@@ -81,6 +82,7 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
           {store.settings.gallery!.map((src) => <img key={src} src={src} alt="" loading="lazy" />)}
         </div>
       )}
+      <MyOrders slug={slug} lang={lang} />
       <Shop menu={menu} lang={lang} again={again} maps={maps} />
       <Link className="staff" href="/admin/login" prefetch={false}>{t("staffLogin")}</Link>
     </>

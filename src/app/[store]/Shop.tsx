@@ -1,4 +1,5 @@
 "use client";
+import { rememberOrder } from "./MyOrders";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import type { Menu, MenuProduct } from "@/core/catalog";
 import type { Lang, Zone } from "@/core/types";
@@ -253,6 +254,8 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
         try {
           localStorage.setItem(storeKey, JSON.stringify({ carts: { ...carts, [mode]: [] }, contact, fulfil, pay } satisfies Saved));
         } catch { /* nothing to clear */ }
+        // Someone who leaves the payment page can still find the order and pay it.
+        rememberOrder(menu.store.slug, { url: res.orderUrl, code: res.code });
         window.location.href = res.url;
       } else if (res.code === "fee_changed") {
         // The courier's price moved since it was shown. Show the new one and let the customer decide.

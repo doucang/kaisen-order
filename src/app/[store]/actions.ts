@@ -40,7 +40,7 @@ const Input = z.object({
   lang: z.enum(["zh", "en"]),
 });
 
-export type SubmitResult = { ok: true; url: string } | { ok: false; code: string; detail?: Record<string, unknown> };
+export type SubmitResult = { ok: true; url: string; orderUrl: string; code: string } | { ok: false; code: string; detail?: Record<string, unknown> };
 
 /** Called from the checkout form. Everything is checked and priced again on the server. */
 export async function submitOrder(storeSlug: string, raw: unknown): Promise<SubmitResult> {
@@ -50,7 +50,8 @@ export async function submitOrder(storeSlug: string, raw: unknown): Promise<Subm
   try {
     const db = await getDb();
     const { order, payUrl } = await placeOrder(db, storeSlug, parsed.data);
-    return { ok: true, url: payUrl ?? `/${storeSlug}/o/${order.token}` };
+    const orderUrl = `/${storeSlug}/o/${order.token}`;
+    return { ok: true, url: payUrl ?? orderUrl, orderUrl, code: order.code };
   } catch (e) {
     if (e instanceof OrderError) return { ok: false, code: e.code, detail: e.detail };
     console.error("submitOrder failed", e);

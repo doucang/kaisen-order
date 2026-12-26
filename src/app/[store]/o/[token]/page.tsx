@@ -10,6 +10,7 @@ import { deliveryConf } from "@/core/courier";
 import { fmtDate, fmtTime, pick, tr, type Key } from "@/i18n";
 import { payAgain } from "../../actions";
 import Refresher from "./Refresher";
+import { RememberOrder } from "../../MyOrders";
 
 export const dynamic = "force-dynamic";
 // An order page is private to whoever holds its link.
@@ -50,6 +51,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
       {isTestMode() && <div className="testbar">{t("testMode")}</div>}
       <div className="top"><b>{pick(lang, store.nameZh, store.nameEn)}</b><a href={menuUrl}>{t("back")}</a></div>
       <main className="wrap" style={{ maxWidth: 620 }}>
+        <RememberOrder slug={slug} url={`/${slug}/o/${token}`} code={o.code} />
         {waiting && <Refresher everyMs={5000} />}
         {!waiting && moving && <Refresher everyMs={delivery ? 15000 : 60000} />}
         <h1>{t("order")} {o.code}</h1>
