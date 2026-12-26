@@ -1,7 +1,8 @@
 "use server";
 import { z } from "zod";
 import { getDb } from "@/db/client";
-import { placeOrder, retryPayment } from "@/core/orders";
+import { expireHolds, placeOrder, retryPayment } from "@/core/orders";
+import { getOrderByToken } from "@/core/reports";
 import { redirect } from "next/navigation";
 import { OrderError } from "@/core/types";
 import { getStore } from "@/core/catalog";
@@ -68,6 +69,22 @@ export async function payAgain(storeSlug: string, token: string) {
     if (!(e instanceof OrderError)) throw e;
   }
   redirect(url);
+}
+
+/** Where the orders noted on a phone stand now. The tokens are the secret links the phone already holds. */
+export async function myOrderStates(storeSlug: string, tokens: unknown): Promise<Record<string, string>> {
+  const list = z.array(z.string().regex(/^[\w-]{8,80}$/)).max(8).safeParse(tokens);
+  if (!list.success || !(await calm("mine", 60, 5 * 60_000))) return {};
+  const db = await getDb();
+  const store = await getStore(db, storeSlug);
+  if (!store) return {};
+  await expireHolds(db);
+  const out: Record<string, string> = {};
+  for (const token of list.data) {
+    const o = await getOrderByToken(db, store.id, token);
+    if (o) out[token] = o.status;
+  }
+  return out;
 }
 
 const Where = z.object({

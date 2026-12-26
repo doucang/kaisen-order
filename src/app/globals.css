@@ -148,6 +148,7 @@ td:first-child{min-width:7.5em}
 .imgthumb img{width:96px;height:96px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}
 .rowform .imgadd{display:inline-flex;flex-direction:row;align-items:center;justify-content:center;color:inherit;font-size:14px;cursor:pointer}
 .myorders{max-width:1100px;margin:10px auto 0;padding:0 max(4vw,14px);font-size:14px}
-.myorders summary{cursor:pointer;font-weight:700;min-height:36px;display:flex;align-items:center}
-.myorders ul{list-style:none;padding:0;margin:6px 0;display:grid;gap:6px}
-.myorders li a{font-weight:700}
+.myorders summary{cursor:pointer;font-weight:700;min-height:44px;line-height:44px}
+.myorders summary .tag{margin-left:8px;line-height:1.5;vertical-align:middle}
+.myorders ul{list-style:none;padding:0;margin:4px 0 6px;display:grid;gap:6px}
+.myorders li a{display:flex;align-items:center;gap:10px;min-height:48px;padding:6px 12px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:inherit}
