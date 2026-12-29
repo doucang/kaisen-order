@@ -64,7 +64,7 @@ export async function seedIfEmpty(db: DB, now = new Date()) {
     { storeId: sid, sort: 4, category: "box", nameZh: "家庭手卷盒", nameEn: "Family hand-roll box", descZh: "刺身、醋饭、海苔，自己卷，3 到 4 人份", descEn: "Sashimi, sushi rice and nori to roll yourself; serves 3 to 4", priceCents: 13800, image: "/img/madai.jpg", sellPreorder: true, sellSameday: false, options: pack },
     { storeId: sid, sort: 5, category: "limited", nameZh: "本批限量：金目鲷刺身", nameEn: "This batch only: kinmedai sashimi", descZh: "5 片，带皮炙烤", descEn: "5 slices, skin seared", priceCents: 5200, image: "/img/duo.jpg", sellPreorder: true, sellSameday: false },
     { storeId: sid, sort: 6, category: "limited", nameZh: "本批限量：富士山三文鱼刺身", nameEn: "This batch only: Mt Fuji salmon sashimi", descZh: "5 片", descEn: "5 slices", priceCents: 4000, image: "/img/don.jpg", sellPreorder: true, sellSameday: false },
-    { storeId: sid, sort: 9, category: "addon", nameZh: "加购：醋饭", nameEn: "Add-on: sushi rice", descZh: "搭配刺身盒", descEn: "Goes with the sashimi boxes", priceCents: 300, sellPreorder: true, sellSameday: true },
+    { storeId: sid, sort: 9, category: "addon", nameZh: "加购：醋饭", nameEn: "Add-on: sushi rice", descZh: "搭配刺身盒", descEn: "Goes with the sashimi boxes", priceCents: 300, image: "/img/rice.jpg", sellPreorder: true, sellSameday: true },
   ]).returning();
   const today = localParts(now, SAMPLE_SETTINGS.timezone).date;
   const arrive = addDays(today, 3);
