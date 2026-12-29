@@ -76,8 +76,13 @@ describe("checkout with courier pricing", () => {
     expect(await db.select().from(orders)).toHaveLength(0);
   });
 
-  it("waives the fee over the free-delivery threshold and tells the customer when the courier is down", async () => {
-    const free = await placeOrder(db, "kaisen", send({ items: [{ productId: P[3], qty: 2 }], shownFeeCents: 0 }), NOW, mockCourier);
+  it("charges the fee on a big order unless the store has set a free-delivery threshold, and tells the customer when the courier is down", async () => {
+    const big = await placeOrder(db, "kaisen", send({ items: [{ productId: P[3], qty: 2 }] }), NOW, mockCourier);
+    expect(big.order.totalCents - big.order.deliveryFeeCents).toBeGreaterThanOrEqual(20000);
+    expect(big.order.deliveryFeeCents).toBeGreaterThan(0);
+    const [{ settings }] = await db.select().from(stores);
+    await db.update(stores).set({ settings: { ...settings, freeDeliveryMinCents: 20000 } });
+    const free = await placeOrder(db, "kaisen", send({ items: [{ productId: P[3], qty: 2 }], shownFeeCents: 0, phone: "012-555 0102" }), NOW, mockCourier);
     expect(free.order.deliveryFeeCents).toBe(0);
     const down: CourierProvider = { ...mockCourier, quote: async () => { throw new CourierError("unavailable"); } };
     expect(await code(() => placeOrder(db, "kaisen", send(), NOW, down))).toBe("courier_unavailable");

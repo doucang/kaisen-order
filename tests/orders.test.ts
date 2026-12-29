@@ -23,7 +23,7 @@ beforeEach(async () => {
   storeId = s.id;
   // These tests cover the set-up a store can still switch on: fixed zone fees and cash.
   // The default (courier quotes, online payment only) is covered in delivery.test.ts.
-  await db.update(stores).set({ settings: { ...s.settings, acceptCash: true, delivery: { pricing: "zones" } } }).where(eq(stores.id, s.id));
+  await db.update(stores).set({ settings: { ...s.settings, acceptCash: true, freeDeliveryMinCents: 20000, delivery: { pricing: "zones" } } }).where(eq(stores.id, s.id));
   [{ id: staffId }] = await db.select().from(staff).where(eq(staff.role, "owner"));
   const [b] = await db.select().from(batches);
   batchId = b.id; fulfilDate = b.fulfilDates[0];

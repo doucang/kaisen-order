@@ -21,7 +21,7 @@ export const SAMPLE_SETTINGS: StoreSettings = {
     { id: "far", nameZh: "远区", nameEn: "Further out", postcodes: ["5*", "6*"], feeCents: 1500 },
   ],
   deliveryMinCents: 5000,
-  freeDeliveryMinCents: 20000,
+  freeDeliveryMinCents: null, // the customer always pays the delivery fee unless the store sets a threshold
   cashDeliveryCapCents: 15000,
   // Courier delivery priced per address. Where the driver collects is set in the back office.
   delivery: { pricing: "quote", maxKm: 0, serviceType: "MOTORCYCLE" },
