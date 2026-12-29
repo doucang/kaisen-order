@@ -71,6 +71,9 @@ const D = {
   feeChanged: { zh: "运费刚刚变了，现在是 {amt}。没问题的话请再按一次提交。", en: "The delivery fee just changed to {amt}. Tap again to go ahead." },
   tooFar: { zh: "这个地址超出配送范围（最远 {km} 公里），可以改成到店自取。", en: "This address is beyond our delivery range ({km} km). Pickup is available." },
   quoteFail: { zh: "运费暂时算不出来，请稍后再试，或者改成到店自取。", en: "We could not work out the delivery fee just now. Please try again shortly, or choose pickup." },
+  quoteRetry: { zh: "再算一次运费", en: "Try the delivery fee again" },
+  outOfArea: { zh: "Lalamove 不送这个地址。请换一个地址，或者改成到店自取。", en: "Lalamove does not deliver to this address. Try another address, or choose pickup." },
+  quoteSlow: { zh: "算运费的次数太多了，请过几分钟再试。", en: "Too many delivery fee checks. Please try again in a few minutes." },
   payOnlineOnly: { zh: "线上付款，付款成功后立刻订上。", en: "Pay online. Your order is secured as soon as payment succeeds." },
   ruleFailCourier: { zh: "送不到时：司机会打电话并等候，仍联系不上会把东西送回店里冷藏，当天可到店自取；要再送一次需另付运费，不取不退款。", en: "If the driver cannot reach you: they call and wait, then return the order to the store, where it is kept chilled for pickup the same day. A second delivery costs another fee; uncollected orders are not refunded." },
   note: { zh: "备注（可不填）", en: "Note (optional)" },
@@ -148,6 +151,7 @@ const D = {
   e_cash_off: { zh: "现在只收线上付款。", en: "We take online payment only." },
   e_pin_required: { zh: "请从地址列表里选一个，或者用定位，这样才能算运费和叫司机。", en: "Please pick the address from the list or use your location, so we can price the delivery and send a driver." },
   e_too_far: { zh: "这个地址超出配送范围，可以改成到店自取。", en: "This address is beyond our delivery range. Pickup is available." },
+  e_out_of_area: { zh: "Lalamove 不送这个地址，请换一个地址，或者改成到店自取。", en: "Lalamove does not deliver to this address. Try another one, or choose pickup." },
   e_courier_unavailable: { zh: "运费暂时算不出来，请稍后再试，或者改成到店自取。", en: "We could not work out the delivery fee just now. Please try again shortly, or choose pickup." },
   e_other: { zh: "没提交成功，请再试一次。", en: "That did not go through. Please try again." },
 } as const;

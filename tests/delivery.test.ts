@@ -7,6 +7,7 @@ import { handlePaymentEvent, placeOrder, refundOrder, type PlaceOrderInput } fro
 import {
   applyCourierState, bookCourier, cancelCourier, cancelOrderAndCourier, pretendDriver, processCourierWebhook, returnToStore, tipCourier,
 } from "@/core/delivery";
+import { quoteDelivery } from "@/core/courier";
 import { dayClose, listOrders } from "@/core/reports";
 import { mockCourier, signMockCourier } from "@/delivery/mock";
 import { CourierError, type CourierProvider, type CourierState } from "@/delivery/provider";
@@ -249,5 +250,27 @@ describe("playing the driver while no real one can come", () => {
     vi.stubEnv("LALAMOVE_ENV", "production");
     expect(await code(() => pretendDriver(db, storeId, o.id, "on_going", staffId))).toBe("bad_status");
     expect((await trip(o.id)).status).toBe("assigning");
+  });
+});
+
+describe("when the courier does not give a price", () => {
+  const settings = async () => (await db.select().from(stores))[0].settings;
+  const failing = (times: number, e: Error) => {
+    let calls = 0;
+    const courier: CourierProvider = { ...mockCourier, quote: (r) => { calls++; return calls <= times ? Promise.reject(e) : mockCourier.quote(r); } };
+    return { courier, calls: () => calls };
+  };
+
+  it("asks once more after a hiccup", async () => {
+    const f = failing(1, new CourierError("unavailable", "Lalamove 500"));
+    const q = await quoteDelivery(await settings(), NEAR, {}, f.courier);
+    expect(q.feeCents).toBeGreaterThan(0);
+    expect(f.calls()).toBe(2);
+  });
+
+  it("says so at once when the address is outside the courier's area", async () => {
+    const f = failing(9, new CourierError("out_of_area", "ERR_OUT_OF_SERVICE_AREA"));
+    expect(await code(async () => quoteDelivery(await settings(), NEAR, {}, f.courier))).toBe("out_of_area");
+    expect(f.calls()).toBe(1);
   });
 });

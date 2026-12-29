@@ -24,7 +24,7 @@ export function deliveryConf(s: StoreSettings): DeliveryConf {
 export function courierProblem(e: unknown): OrderError {
   if (e instanceof OrderError) return e;
   if (e instanceof CourierError) {
-    if (e.code === "out_of_area") return new OrderError("too_far");
+    if (e.code === "out_of_area") return new OrderError("out_of_area");
     if (e.code === "no_credit") return new OrderError("courier_no_credit");
     if (e.code === "cannot_cancel") return new OrderError("courier_cannot_cancel");
     if (e.code === "bad_phone") return new OrderError("courier_bad_phone");
@@ -69,7 +69,7 @@ export async function quoteDelivery(
   let quote = kept && kept.until > Date.now() ? kept.quote : undefined;
   if (!quote) {
     try {
-      quote = await using.quote({ from: conf.pickup, to, serviceType, specialRequests, lang: opts.lang ?? "zh" });
+      quote = await quoteTwice(using, { from: conf.pickup, to, serviceType, specialRequests, lang: opts.lang ?? "zh" });
     } catch (e) {
       throw courierProblem(e);
     }
@@ -80,6 +80,18 @@ export async function quoteDelivery(
   }
   if (quote.distanceM > conf.maxKm * 1000) throw new OrderError("too_far", { maxKm: conf.maxKm, km: Math.round(quote.distanceM / 100) / 10 });
   return quote;
+}
+
+/** One more try for a price when the courier did not answer properly; asking for a price costs nothing. */
+async function quoteTwice(using: CourierProvider, req: Parameters<CourierProvider["quote"]>[0]): Promise<Quote> {
+  try {
+    return await using.quote(req);
+  } catch (e) {
+    if (e instanceof CourierError && e.code !== "unavailable") throw e;
+    console.warn("courier price failed, asking once more:", e instanceof Error ? e.message : e);
+    await new Promise((r) => setTimeout(r, 700));
+    return using.quote(req);
+  }
 }
 
 /** What the customer pays for delivery, given the courier's price. */

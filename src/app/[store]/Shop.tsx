@@ -1,5 +1,6 @@
 "use client";
 import { rememberOrder } from "./MyOrders";
+import { unstable_isUnrecognizedActionError as isOldPage } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 import type { Menu, MenuProduct } from "@/core/catalog";
 import type { Lang, Zone } from "@/core/types";
@@ -22,6 +23,25 @@ interface Saved {
 /** The most of one line the server accepts. */
 const LINE_MAX = 50;
 const CATEGORY_ORDER = ["bowl", "box", "limited", "main", "addon"];
+
+/** Why there is no delivery fee, in words the customer can act on. Anything else is "try again". */
+const FEE_PROBLEM: Record<string, Key> = { too_far: "tooFar", out_of_area: "outOfArea", slow_down: "quoteSlow" };
+
+/**
+ * A page opened before the site was updated can no longer talk to it. Load it
+ * again, once; the cart and the contact details are kept on the device.
+ */
+function reloadIfOld(e: unknown): boolean {
+  if (!isOldPage(e)) return false;
+  try {
+    if (Date.now() - Number(sessionStorage.getItem("reloaded") ?? 0) < 60_000) return false;
+    sessionStorage.setItem("reloaded", String(Date.now()));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
 
 const lineKey = (productId: number, options: Picked) =>
   productId + ":" + options.map((o) => o.groupId + "=" + o.choiceId).sort().join(",");
@@ -195,8 +215,8 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
   const belowMin = fulfil === "delivery" && subtotal < s.deliveryMinCents;
   const cashBlocked = fulfil === "delivery" && total > s.cashDeliveryCapCents;
   const payMethod = !s.acceptCash || cashBlocked ? "online" : pay;
-  const quoteProblem = quote && !quote.ok
-    ? quote.code === "too_far" ? t("tooFar", { km: String(quote.detail?.maxKm ?? "") }) : t("quoteFail") : "";
+  const quoteKey: Key = quote && !quote.ok ? FEE_PROBLEM[quote.code] ?? "quoteFail" : "quoteFail";
+  const quoteProblem = quote && !quote.ok ? t(quoteKey, { km: String(quote.detail?.maxKm ?? s.delivery?.maxKm ?? 20) }) : "";
 
   const slug = menu.store.slug;
   const pinAddress = useRef(f.address);
@@ -207,8 +227,17 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
     const [lat, lng] = pinKey.split("|")[0].split(",").map(Number);
     // A dragged pin reports many positions; wait for it to rest.
     const timer = setTimeout(async () => {
-      const res = await quoteFee(slug, { lat, lng, address: pinAddress.current, lang }).catch((): FeeResult => ({ ok: false, code: "courier_unavailable" }));
-      if (!stale) setQuoted({ key: pinKey, res });
+      // A hiccup on the way (weak signal, the site restarting) is tried again before the customer hears of it.
+      for (const wait of [1500, 4000, 0]) {
+        const res = await quoteFee(slug, { lat, lng, address: pinAddress.current, lang }).catch((e): FeeResult => {
+          if (reloadIfOld(e)) stale = true;
+          return { ok: false, code: "no_answer" };
+        });
+        if (stale) return;
+        if (res.ok || res.code !== "no_answer" || !wait) return setQuoted({ key: pinKey, res });
+        await new Promise((r) => setTimeout(r, wait));
+        if (stale) return;
+      }
     }, 350);
     return () => { stale = true; clearTimeout(timer); };
   }, [pinKey, slug, lang]);
@@ -223,7 +252,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
       if (byQuote) {
         if (!pinKey) return [maps ? "needPin" : "needPinHere", "f-address"];
         if (!quote) return ["feeWait", "f-fee"];
-        if (!quote.ok) return [quote.code === "too_far" ? "tooFar" : "quoteFail", "f-address"];
+        if (!quote.ok) return [quoteKey, "f-address"];
       } else if (!zone) return [f.postcode.trim().length >= 5 ? "zoneNone" : "needPostcode", "f-postcode"];
       if (belowMin) return ["needMin", "menu"];
     }
@@ -248,7 +277,11 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
         name: f.name, phone: f.phone, address: f.address, postcode: f.postcode, addressDetail: f.addressDetail,
         lat: geo.lat, lng: geo.lng, placeId: geo.placeId || null, note: f.note, payMethod, lang,
         ...(fulfil === "delivery" && byQuote ? { shownFeeCents: fee } : {}),
+      }).catch((e) => {
+        if (reloadIfOld(e)) return null;
+        return { ok: false as const, code: "other", detail: undefined };
       });
+      if (!res) return;
       if (res.ok) {
         // The order exists now; an emptied cart keeps it from being placed twice.
         try {
@@ -416,6 +449,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
               {byQuote ? (
                 <>
                   {quoteProblem && <p className="err">{quoteProblem}</p>}
+                  {quoteProblem && quoteKey === "quoteFail" && <button type="button" className="btn sm" onClick={() => { setError(""); setRequote((n) => n + 1); }}>{t("quoteRetry")}</button>}
                   {quote?.ok && <p className="note" id="f-fee">{t(free ? "feeByFree" : "feeBy", { km: (quote.distanceM / 1000).toFixed(1), amt: money(quote.courierFeeCents) })}</p>}
                   {pinKey && !quote && <p className="note" id="f-fee">{t("feeWait")}</p>}
                   {!pinKey && <p className="note">{t(maps ? "feeNeedPin" : "feeNeedHere")}</p>}

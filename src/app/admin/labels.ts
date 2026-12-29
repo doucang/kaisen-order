@@ -35,6 +35,7 @@ export const ERR_ZH: Record<string, string> = {
   courier_bad_phone: "Lalamove 不接受这个电话号码。请检查客人电话和设置里的店里电话。",
   courier_unavailable: "Lalamove 暂时连不上，没有成功，请稍后再试。",
   courier_some_failed: "有的单没叫成（多半是没有地图定位，或者电话不对）。请到订单页逐张看。",
+  out_of_area: "Lalamove 不送这个地址。请和客人商量换地址，或者改成自取。",
   too_far: "这个地址超出了设置里的最远配送距离。",
   bad_delivery: "配送设置里有不对的地方，没有保存。坐标请照“3.1390, 101.6869”这样贴，最远距离填 1 到 100。",
   bad_image: "照片地址不对，没有保存。请用“拍照或选照片”重新传一次。",
