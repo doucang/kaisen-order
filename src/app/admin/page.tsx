@@ -13,6 +13,7 @@ import Live from "../lib/Live";
 import { deliveryConf, VEHICLES } from "@/core/courier";
 import { syncCouriers } from "@/core/delivery";
 import { courierMode, isCourierTest } from "@/delivery";
+import { isTestMode } from "@/payments/webhook";
 import { latestBatch, nextBatchPlan, type BatchPlan } from "@/core/batches";
 import { canBackup, lastBackup } from "@/core/backup";
 import { vapid } from "@/core/push";
@@ -83,6 +84,9 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
         </form>
         {session.role === "owner" && !isCourierTest() && !deliveryConf(s).pickup.address.trim() && s.deliverySlots.length > 0 && (
           <p className="banner" role="alert">还没填司机取货的地址，客人现在算不出运费、下不了配送单。<Link href="/admin?tab=settings" prefetch={false} style={{ color: "#fff" }}>去“设置”里的“配送”填上</Link></p>
+        )}
+        {courierMode() === "live" && isTestMode() && (
+          <p className="banner" role="alert">注意：叫车已经是真的，按“叫车”会来真司机、从 Lalamove 钱包扣真钱；但客人付款还是模拟的，没有真收到钱。现在只给自己人试，不要把点单链接发给客人。</p>
         )}
         {next && tab !== "settings" && (
           <div className="panel" style={{ marginTop: 0, marginBottom: 12 }}>
