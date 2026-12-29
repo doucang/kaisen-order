@@ -7,6 +7,7 @@ import { handlePaymentEvent, placeOrder, refundOrder, type PlaceOrderInput } fro
 import {
   applyCourierState, bookCourier, cancelCourier, cancelOrderAndCourier, pretendDriver, processCourierWebhook, returnToStore, tipCourier,
 } from "@/core/delivery";
+import { getMenu } from "@/core/catalog";
 import { quoteDelivery } from "@/core/courier";
 import { dayClose, listOrders } from "@/core/reports";
 import { mockCourier, signMockCourier } from "@/delivery/mock";
@@ -285,4 +286,13 @@ describe("when the courier does not give a price", () => {
 it("delivers any distance the courier takes when the store has set no limit", async () => {
   const { order } = await placeOrder(db, "kaisen", send({ ...FAR }), NOW, mockCourier);
   expect(order.distanceM).toBeGreaterThan(50_000);
+});
+
+it("keeps the pick-up contact off the customer's page", async () => {
+  const [{ settings }] = await db.select().from(stores);
+  await db.update(stores).set({ settings: { ...settings, delivery: { ...settings.delivery, pickup: { lat: 3.02, lng: 101.61, address: "58 Jalan Sample", name: "Secret Person", phone: "60111222333" } } } });
+  const [store] = await db.select().from(stores);
+  const sent = JSON.stringify(await getMenu(db, store, NOW));
+  expect(sent).not.toContain("Secret Person");
+  expect(sent).not.toContain("60111222333");
 });

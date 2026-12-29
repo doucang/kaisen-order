@@ -71,7 +71,7 @@ export async function getMenu(db: DB, store: Store, now = new Date()): Promise<M
     : pickupSlots.length + deliverySlots.length === 0 ? "no_slots" : "open";
 
   return {
-    store: { slug: store.slug, nameZh: store.nameZh, nameEn: store.nameEn, settings: s },
+    store: { slug: store.slug, nameZh: store.nameZh, nameEn: store.nameEn, settings: publicSettings(s) },
     today: local.date,
     sameday: {
       state, pickupSlots, deliverySlots,
@@ -79,4 +79,16 @@ export async function getMenu(db: DB, store: Store, now = new Date()): Promise<M
     },
     preorder, slotUsage,
   };
+}
+
+/**
+ * The settings a customer's page may carry. The page is public and its data
+ * can be read by anyone, so who hands the goods to the driver, and on what
+ * number, stays on the server.
+ */
+export function publicSettings(s: StoreSettings): StoreSettings {
+  if (!s.delivery) return s;
+  const { pickup, ...delivery } = s.delivery;
+  void pickup;
+  return { ...s, delivery };
 }
