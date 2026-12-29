@@ -207,13 +207,14 @@ export async function actDelivery(formData: FormData) {
   await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
     const [store] = await db.select().from(stores).where(eq(stores.id, s.storeId));
     const at = str(formData, "pickupAt").match(/^\(?\s*(-?\d{1,2}(?:\.\d+)?)\s*[,，\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*\)?$/);
-    const maxKm = num(formData, "maxKm");
+    // Left empty: no limit.
+    const maxKm = str(formData, "maxKm").trim() === "" ? 0 : num(formData, "maxKm");
     const pricing = str(formData, "pricing") === "zones" ? "zones" : "quote";
     const serviceType = str(formData, "serviceType").toUpperCase().slice(0, 40);
     const phone = str(formData, "pickupPhone").replace(/\D/g, "");
     const address = str(formData, "pickupAddress").slice(0, 300), contact = str(formData, "pickupName").slice(0, 80);
     if (address.length < 8 || !contact) throw new OrderError("bad_pickup");
-    if (!at || Math.abs(Number(at[1])) > 90 || Math.abs(Number(at[2])) > 180 || !(maxKm >= 1 && maxKm <= 100) || !/^[A-Z0-9_]+$/.test(serviceType) || phone.length < 9) throw new OrderError("bad_delivery");
+    if (!at || Math.abs(Number(at[1])) > 90 || Math.abs(Number(at[2])) > 180 || !(maxKm >= 0 && maxKm <= 1000) || !/^[A-Z0-9_]+$/.test(serviceType) || phone.length < 9) throw new OrderError("bad_delivery");
     const lat = Number(at[1]), lng = Number(at[2]);
     const delivery = {
       ...deliveryConf(store.settings), pricing, maxKm, serviceType, thermalBag: formData.get("thermalBag") === "on",

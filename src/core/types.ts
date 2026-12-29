@@ -13,6 +13,7 @@ export interface DeliveryConf {
   pricing: "quote" | "zones";
   /** Where the driver collects. */
   pickup: { lat: number; lng: number; address: string; name: string; phone: string };
+  /** Refuse addresses further than this by road. 0: no limit of our own, whatever the courier will take. */
   maxKm: number;
   /** The courier's vehicle key used unless staff pick another. */
   serviceType: string;

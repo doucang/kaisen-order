@@ -216,7 +216,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
   const cashBlocked = fulfil === "delivery" && total > s.cashDeliveryCapCents;
   const payMethod = !s.acceptCash || cashBlocked ? "online" : pay;
   const quoteKey: Key = quote && !quote.ok ? FEE_PROBLEM[quote.code] ?? "quoteFail" : "quoteFail";
-  const quoteProblem = quote && !quote.ok ? t(quoteKey, { km: String(quote.detail?.maxKm ?? s.delivery?.maxKm ?? 20) }) : "";
+  const quoteProblem = quote && !quote.ok ? t(quoteKey, { km: String(quote.detail?.maxKm ?? s.delivery?.maxKm ?? "") }) : "";
 
   const slug = menu.store.slug;
   const pinAddress = useRef(f.address);
@@ -262,7 +262,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
   const submit = () => {
     const miss = missing();
     if (miss) {
-      setError(t(miss[0], { amt: money(s.deliveryMinCents), km: String(s.delivery?.maxKm ?? 20) }));
+      setError(t(miss[0], { amt: money(s.deliveryMinCents), km: String(s.delivery?.maxKm ?? "") }));
       const el = document.getElementById(miss[1]);
       el?.scrollIntoView({ behavior: "smooth", block: "center" });
       if (el instanceof HTMLInputElement) el.focus({ preventScroll: true });
@@ -294,7 +294,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
         // The courier's price moved since it was shown. Show the new one and let the customer decide.
         setRequote((n) => n + 1);
         setError(t("feeChanged", { amt: money(Number(res.detail?.feeCents ?? 0)) }));
-      } else setError(res.code === "too_far" ? t("tooFar", { km: String(res.detail?.maxKm ?? s.delivery?.maxKm ?? 20) }) : errorText(lang, res.code));
+      } else setError(res.code === "too_far" ? t("tooFar", { km: String(res.detail?.maxKm ?? s.delivery?.maxKm ?? "") }) : errorText(lang, res.code));
     });
   };
 

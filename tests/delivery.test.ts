@@ -60,6 +60,8 @@ describe("checkout with courier pricing", () => {
 
   it("needs a pin, refuses addresses beyond the limit, and takes no cash", async () => {
     expect(await code(() => placeOrder(db, "kaisen", send({ lat: null, lng: null }), NOW, mockCourier))).toBe("pin_required");
+    const [{ settings }] = await db.select().from(stores);
+    await db.update(stores).set({ settings: { ...settings, delivery: { ...settings.delivery, maxKm: 20 } } });
     expect(await code(() => placeOrder(db, "kaisen", send({ ...FAR }), NOW, mockCourier))).toBe("too_far");
     expect(await code(() => placeOrder(db, "kaisen", send({ payMethod: "cash" }), NOW, mockCourier))).toBe("cash_off");
     expect(await code(() => placeOrder(db, "kaisen", send({ fulfil: "pickup", slot: "12:00-14:00", payMethod: "cash" }), NOW, mockCourier))).toBe("cash_off");
@@ -273,4 +275,9 @@ describe("when the courier does not give a price", () => {
     expect(await code(async () => quoteDelivery(await settings(), NEAR, {}, f.courier))).toBe("out_of_area");
     expect(f.calls()).toBe(1);
   });
+});
+
+it("delivers any distance the courier takes when the store has set no limit", async () => {
+  const { order } = await placeOrder(db, "kaisen", send({ ...FAR }), NOW, mockCourier);
+  expect(order.distanceM).toBeGreaterThan(50_000);
 });

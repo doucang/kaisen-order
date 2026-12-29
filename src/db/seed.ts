@@ -24,7 +24,7 @@ export const SAMPLE_SETTINGS: StoreSettings = {
   freeDeliveryMinCents: 20000,
   cashDeliveryCapCents: 15000,
   // Courier delivery priced per address. Where the driver collects is set in the back office.
-  delivery: { pricing: "quote", maxKm: 20, serviceType: "MOTORCYCLE" },
+  delivery: { pricing: "quote", maxKm: 0, serviceType: "MOTORCYCLE" },
   acceptCash: false,
   holdMinutes: 15,
   noticeZh: "刺身为生食，收到后请立即冷藏，并在当天食用。",

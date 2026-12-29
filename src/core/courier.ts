@@ -14,7 +14,7 @@ export function deliveryConf(s: StoreSettings): DeliveryConf {
   return {
     pricing: d.pricing ?? "quote",
     pickup: { lat: at.lat, lng: at.lng, address: "", name: "", phone: s.whatsapp, ...d.pickup },
-    maxKm: d.maxKm ?? 20,
+    maxKm: d.maxKm ?? 0,
     serviceType: d.serviceType ?? "MOTORCYCLE",
     thermalBag: d.thermalBag ?? false,
   };
@@ -46,8 +46,7 @@ const extras = (conf: DeliveryConf, serviceType: string) => (conf.thermalBag && 
 
 /**
  * Ask the courier what a delivery from the store to this point costs.
- * Refuses addresses beyond the store's own limit: sashimi should not sit on
- * a motorbike for an hour.
+ * Refuses addresses beyond the store's own limit, when it has set one.
  *
  * A price asked a few minutes ago is reused unless `fresh` is set. Booking
  * needs a fresh one, because the courier's quotation is spent when used.
@@ -78,7 +77,7 @@ export async function quoteDelivery(
       recent.set(key, { quote, until: Date.now() + KEEP_MS });
     }
   }
-  if (quote.distanceM > conf.maxKm * 1000) throw new OrderError("too_far", { maxKm: conf.maxKm, km: Math.round(quote.distanceM / 100) / 10 });
+  if (conf.maxKm > 0 && quote.distanceM > conf.maxKm * 1000) throw new OrderError("too_far", { maxKm: conf.maxKm, km: Math.round(quote.distanceM / 100) / 10 });
   return quote;
 }
 

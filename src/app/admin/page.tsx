@@ -393,7 +393,7 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
             <input name="pickupAt" defaultValue={`${dc.pickup.lat}, ${dc.pickup.lng}`} required inputMode="text" placeholder="3.1390, 101.6869" /></label>
           <label>交货联系人<input name="pickupName" defaultValue={dc.pickup.name} required maxLength={80} /></label>
           <label>联系人电话（带国家码，如 60123456789）<input name="pickupPhone" defaultValue={dc.pickup.phone} required inputMode="tel" /></label>
-          <label>最远送多少公里<input name="maxKm" type="number" min="1" max="100" defaultValue={dc.maxKm} required /></label>
+          <label>最远送多少公里（留空就是不限）<input name="maxKm" type="number" min="1" max="1000" defaultValue={dc.maxKm || ""} placeholder="不限，Lalamove 肯送就送" /></label>
           <label>平时叫的车型<select name="serviceType" defaultValue={dc.serviceType}>
             {[...new Set([dc.serviceType, ...VEHICLES])].map((v) => <option key={v} value={v}>{VEHICLE_ZH[v] ?? v}</option>)}</select></label>
           <label>运费怎么算<select name="pricing" defaultValue={dc.pricing}>
