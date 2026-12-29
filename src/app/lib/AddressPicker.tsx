@@ -25,6 +25,11 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
   const [note, setNote] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seq = useRef(0);
+  // Set while a suggestion is being fetched and for a moment after: a phone keyboard that was still
+  // composing (pinyin) commits its letters when the list is tapped, and that late input must not
+  // undo the choice or reopen the list.
+  const choosing = useRef(false);
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
   const token = useRef<google.maps.places.AutocompleteSessionToken | null>(null);
   const mapEl = useRef<HTMLDivElement | null>(null);
   const map = useRef<google.maps.Map | null>(null);
@@ -53,7 +58,7 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
         input: text, includedRegionCodes: ["my"], region: "my", language: "en",
         sessionToken: token.current, locationBias: { center: maps.center, radius: 50_000 },
       });
-      if (mine !== seq.current) return;
+      if (mine !== seq.current || choosing.current) return;
       setList(suggestions.flatMap((s) => {
         const p = s.placePrediction;
         if (!p) return [];
@@ -85,6 +90,7 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
   };
 
   const typed = (text: string) => {
+    if (choosing.current) return;
     // Text changed by hand no longer matches a pin Google placed. A pin taken from the phone does not depend on the text.
     onChange(on ? { address: text, lat: null, lng: null, placeId: "" } : { address: text });
     setNote("");
@@ -99,17 +105,23 @@ export default function AddressPicker({ id, maps, lang, value, onChange, texts, 
   };
 
   const choose = async (s: Suggestion) => {
+    // Drop any search still waiting or in flight, so it cannot bring the list back.
+    if (timer.current) clearTimeout(timer.current);
+    if (settle.current) clearTimeout(settle.current);
+    seq.current++;
+    choosing.current = true;
     setOpen(false);
+    setList([]);
     setBusy(s.id);
     try {
       onChange(await s.pick());
-      setList([]);
       setNote(texts.located);
     } catch (e) {
       console.warn("place lookup failed", e);
       onChange({ address: [s.main, s.secondary].filter(Boolean).join(", ") });
     } finally {
       setBusy("");
+      settle.current = setTimeout(() => { choosing.current = false; }, 400);
     }
   };
 
