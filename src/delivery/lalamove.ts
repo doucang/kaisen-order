@@ -71,7 +71,8 @@ async function state(o: LlmOrder): Promise<CourierState> {
 export const lalamove: CourierProvider = {
   name: "lalamove",
   async quote(req) {
-    const stop = (p: { lat: number; lng: number; address: string }) => ({ coordinates: { lat: String(p.lat), lng: String(p.lng) }, address: p.address });
+    // Lalamove refuses an empty address. A customer who only dropped a pin has not typed one yet; the pin is what counts.
+    const stop = (p: { lat: number; lng: number; address: string }) => ({ coordinates: { lat: String(p.lat), lng: String(p.lng) }, address: p.address.trim() || "Pinned location" });
     const q = await call<{
       quotationId: string; expiresAt: string; stops: { stopId: string }[];
       priceBreakdown: { total: string }; distance: { value: string; unit: string };
