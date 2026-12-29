@@ -2,10 +2,17 @@ import type { OrderView } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { fmtDate } from "@/i18n";
 import ConfirmButton from "../lib/ConfirmButton";
-import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actRefund, actReschedule } from "./actions";
+import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actPretendDriver, actRefund, actReschedule } from "./actions";
 import { CHANNEL_ZH, COURIER_ZH, STATUS_TONE, STATUS_ZH, VEHICLE_ZH } from "./labels";
 
-export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; now: number; today: string; cash: boolean; slots: { pickup: string[]; delivery: string[] } }
+export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; pretend: boolean; now: number; today: string; cash: boolean; slots: { pickup: string[]; delivery: string[] } }
+
+/** Shown while no real driver can come: what to press to see the rest of the journey. */
+const PRETEND: Record<string, [string, string][]> = {
+  assigning: [["on_going", "司机接单"], ["expired", "没有司机接单"]],
+  on_going: [["picked_up", "司机取到货"], ["rejected", "司机退单"]],
+  picked_up: [["completed", "送到客人手上"]],
+};
 
 export default function OrderCard({ o, back, currency, courier }: { o: OrderView; back: string; currency: string; courier: CourierUi }) {
   const money = (c: number) => formatMoney(c, currency);
@@ -80,7 +87,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
           {failed && o.status === "ready" && <div className="note">这一趟没有成。东西还在店里的话，请重新叫车。</div>}
           {slow && <div className="note">等得有点久了。可以加一点小费，司机会更愿意接。</div>}
           <div className="links">
-            {c.shareLink && live && <a className="btn sm" href={c.shareLink} target="_blank" rel="noreferrer">{courier.test ? "模拟司机（测试用）" : "看司机位置"}</a>}
+            {c.shareLink && live && !courier.test && <a className="btn sm" href={c.shareLink} target="_blank" rel="noreferrer">看司机位置</a>}
             {c.status === "assigning" && [200, 500].map((add) => (
               <form action={actCourierTip} key={add}>{hidden}<input type="hidden" name="tip" value={(c.tipCents + add) / 100} />
                 <button className="btn sm">加 {money(add)} 小费</button></form>
@@ -89,6 +96,17 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
               <form action={actCourierCancel}>{hidden}<ConfirmButton className="btn sm" ask={`确定取消 ${o.code} 这一趟叫车吗？司机接单超过 5 分钟后可能取消不了。`}>取消叫车</ConfirmButton></form>
             )}
           </div>
+          {courier.pretend && live && PRETEND[c.status] && (
+            <div className="pretend">
+              <div className="note"><b>演示用：</b>测试环境没有真司机，按下面的按钮模拟，客人的订单页会跟着变。正式接通后这一块会消失。</div>
+              <div className="links">
+                {PRETEND[c.status].map(([to, label], i) => (
+                  <form action={actPretendDriver} key={to}>{hidden}<input type="hidden" name="status" value={to} />
+                    <button className={`btn sm ${i === 0 ? "sea" : ""}`}>模拟：{label}</button></form>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -79,7 +79,6 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
                 {driverTel && <a className="btn sm" href={`tel:${driverTel}`}>{t("dl_call")}</a>}
               </div>
             )}
-            {cLive && testCourier && c!.shareLink && <p className="note" style={{ marginTop: 8 }}><a href={c!.shareLink}>模拟司机页（测试用）</a></p>}
           </div>
         )}
         <div className="panel">

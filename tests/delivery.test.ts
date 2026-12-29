@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createPgliteDb, type DB } from "@/db/client";
 import { seedIfEmpty } from "@/db/seed";
 import { batches, deliveries, orders, payments, products, staff, stores } from "@/db/schema";
 import { handlePaymentEvent, placeOrder, refundOrder, type PlaceOrderInput } from "@/core/orders";
 import {
-  applyCourierState, bookCourier, cancelCourier, cancelOrderAndCourier, processCourierWebhook, returnToStore, tipCourier,
+  applyCourierState, bookCourier, cancelCourier, cancelOrderAndCourier, pretendDriver, processCourierWebhook, returnToStore, tipCourier,
 } from "@/core/delivery";
 import { dayClose, listOrders } from "@/core/reports";
 import { mockCourier, signMockCourier } from "@/delivery/mock";
@@ -216,5 +216,38 @@ describe("courier notifications and the day's delivery money", () => {
     expect(close.deliveryFeesCents).toBe(a.deliveryFeeCents + b.deliveryFeeCents);
     expect(close.courierCostCents).toBe(da.feeCents + db2.feeCents + 300);
     expect(close.courierRows.map((r) => [r.orderCode, r.trips])).toEqual([[a.code, 1], [b.code, 1]]);
+  });
+});
+
+describe("playing the driver while no real one can come", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("walks a sandbox booking through to delivered and ignores the sandbox afterwards", async () => {
+    vi.stubEnv("DELIVERY_PROVIDER", "lalamove");
+    const o = await paid();
+    await bookCourier(db, storeId, o.id, staffId, { early: true }, mockCourier);
+    await db.update(deliveries).set({ provider: "lalamove", ref: "LALA1" }).where(eq(deliveries.orderId, o.id));
+
+    expect(await code(() => pretendDriver(db, storeId, o.id, "completed", staffId))).toBe("bad_status");
+    await pretendDriver(db, storeId, o.id, "on_going", staffId);
+    const d = await trip(o.id);
+    expect(d.provider).toBe("mock");
+    expect(d.status).toBe("on_going");
+    expect(d.driverName).toContain("模拟");
+    expect(await applyCourierState(db, "lalamove", { ref: "LALA1", status: "canceled", driver: null })).not.toBe("applied");
+
+    await pretendDriver(db, storeId, o.id, "picked_up", staffId);
+    expect(await status(o.id)).toBe("out_for_delivery");
+    await pretendDriver(db, storeId, o.id, "completed", staffId);
+    expect(await status(o.id)).toBe("completed");
+  });
+
+  it("is refused once real drivers are being booked", async () => {
+    const o = await paid();
+    await bookCourier(db, storeId, o.id, staffId, { early: true }, mockCourier);
+    vi.stubEnv("DELIVERY_PROVIDER", "lalamove");
+    vi.stubEnv("LALAMOVE_ENV", "production");
+    expect(await code(() => pretendDriver(db, storeId, o.id, "on_going", staffId))).toBe("bad_status");
+    expect((await trip(o.id)).status).toBe("assigning");
   });
 });

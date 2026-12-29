@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { deliveries, orders, stores } from "@/db/schema";
-import { getCourier } from "@/delivery";
+import { courierMode, getCourier } from "@/delivery";
 import type { CourierProvider, CourierState, CourierStatus } from "@/delivery/provider";
 import { courierProblem, deliveryConf, quoteDelivery } from "./courier";
 import { advanceOrder, audit, cancelOrder, chargedCents, loadForStaff, setStatus } from "./orders";
@@ -160,6 +160,34 @@ export async function tipCourier(db: DB, storeId: number, orderId: number, tipCe
   }
   await db.update(deliveries).set({ tipCents, updatedAt: new Date() }).where(eq(deliveries.id, d.id));
   await audit(db, storeId, "courier_tip", orderId, staffId, { ref: d.ref, tipCents });
+}
+
+/** What a make-believe driver can do next, for trying the system out before the courier account is live. */
+export const DRIVER_STEPS: Partial<Record<Delivery["status"], CourierStatus[]>> = {
+  assigning: ["on_going", "expired"], on_going: ["picked_up", "rejected"], picked_up: ["completed"],
+};
+const PRETEND_DRIVER = { name: "Ali（模拟司机）", phone: "+60123456789", plate: "WXY 1234" };
+
+/**
+ * Play the driver from the back office. The courier's sandbox takes bookings
+ * but no driver ever accepts one, so the rest of the journey can only be
+ * shown this way. Refused once real drivers are being booked.
+ *
+ * The trip is first cut loose from the courier's booking (it becomes one of
+ * the stand-in's), so that what the sandbox still says about it is ignored.
+ */
+export async function pretendDriver(db: DB, storeId: number, orderId: number, next: CourierStatus, staffId: number) {
+  if (courierMode() === "live") throw new OrderError("bad_status");
+  const d = await active(db, storeId, orderId);
+  if (d.ref.startsWith("pending_") || !DRIVER_STEPS[d.status]?.includes(next)) throw new OrderError("bad_status");
+  let ref = d.ref;
+  if (d.provider !== "mock") {
+    ref = "mock_" + crypto.randomBytes(10).toString("hex");
+    await db.update(deliveries).set({ provider: "mock", ref, shareLink: null, updatedAt: new Date() }).where(eq(deliveries.id, d.id));
+    await getCourier(d.provider).cancel(d.ref).catch((e) => console.warn("sandbox booking not cancelled", d.ref, e instanceof Error ? e.message : e));
+  }
+  await audit(db, storeId, "driver_pretended", orderId, staffId, { status: next });
+  await applyCourierState(db, "mock", { ref, status: next, driver: next === "expired" ? null : PRETEND_DRIVER });
 }
 
 /**

@@ -6,7 +6,8 @@ import { getDb, type DB } from "@/db/client";
 import { auditLog, batchItems, batches, products, pushSubs, staff, stores, type OrderStatus } from "@/db/schema";
 import { hashPin, verifyPin, type Session } from "@/core/auth";
 import { advanceOrder, confirmCashOrder, refundOrder, rescheduleOrder, type RefundMode } from "@/core/orders";
-import { bookCourier, cancelCourier, cancelOrderAndCourier, returnToStore, tipCourier } from "@/core/delivery";
+import { bookCourier, cancelCourier, cancelOrderAndCourier, pretendDriver, returnToStore, tipCourier } from "@/core/delivery";
+import type { CourierStatus } from "@/delivery/provider";
 import { deliveryConf } from "@/core/courier";
 import { listOrders, recordCashCount } from "@/core/reports";
 import { editBatch, latestBatch, nextBatchPlan, openBatch, type BatchPlan } from "@/core/batches";
@@ -93,6 +94,11 @@ export async function actCourierCancel(formData: FormData) {
 
 export async function actCourierTip(formData: FormData) {
   await run(formData, ["owner", "staff"], "/admin", (db, s) => tipCourier(db, s.storeId, num(formData, "orderId"), cents(formData, "tip"), s.staffId));
+}
+
+/** Try-out only: stand in for the driver, whom the courier's sandbox never sends. */
+export async function actPretendDriver(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin", (db, s) => pretendDriver(db, s.storeId, num(formData, "orderId"), str(formData, "status") as CourierStatus, s.staffId));
 }
 
 /** The kitchen finished a whole time slot: every confirmed order in it becomes ready. */
