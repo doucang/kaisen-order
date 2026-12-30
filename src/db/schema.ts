@@ -84,7 +84,7 @@ export const orders = pgTable("orders", {
   slot: text("slot").notNull().default(""),
   tableNo: text("table_no"),
   payTiming: text("pay_timing").$type<"prepay" | "postpay">().notNull().default("prepay"),
-  payMethod: text("pay_method").$type<"online" | "cash">().notNull(),
+  payMethod: text("pay_method").$type<"online" | "cash" | "qr">().notNull(),
   customerId: integer("customer_id").references(() => customers.id),
   customerName: text("customer_name").notNull(),
   customerPhone: text("customer_phone").notNull(),
@@ -135,7 +135,7 @@ export const payments = pgTable("payments", {
   storeId: integer("store_id").notNull().references(() => stores.id),
   orderId: integer("order_id").notNull().references(() => orders.id),
   kind: text("kind").$type<"charge" | "refund">().notNull().default("charge"),
-  method: text("method").$type<"online" | "cash" | "counter_qr" | "card" | "credit">().notNull(),
+  method: text("method").$type<"online" | "cash" | "qr" | "counter_qr" | "card" | "credit">().notNull(),
   provider: text("provider"),
   providerRef: text("provider_ref"),
   /** The provider's id for the money that actually moved, where it differs from the bill's id. Refunds name it. */

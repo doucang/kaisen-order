@@ -2,7 +2,7 @@ import type { OrderView } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { fmtDate } from "@/i18n";
 import ConfirmButton from "../lib/ConfirmButton";
-import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actPretendDriver, actRefund, actReschedule } from "./actions";
+import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actPretendDriver, actQrConfirm, actRefund, actReschedule } from "./actions";
 import { CHANNEL_ZH, COURIER_ZH, STATUS_TONE, STATUS_ZH, VEHICLE_ZH } from "./labels";
 
 export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; pretend: boolean; now: number; today: string; cash: boolean; slots: { pickup: string[]; delivery: string[] } }
@@ -29,6 +29,8 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
   const gmaps = pinned ? `https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}` : `https://www.google.com/maps/search/?api=1&query=${text}`;
 
   const delivery = o.fulfil === "delivery";
+  const byQr = o.payMethod === "qr";
+  const qrWait = byQr && (o.status === "pending_payment" || (o.status === "expired" && o.paidCents === 0));
   const c = o.courier;
   const live = !!c && ["assigning", "on_going", "picked_up"].includes(c.status);
   const failed = !!c && ["canceled", "rejected", "expired"].includes(c.status);
@@ -50,10 +52,10 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
     </form>
   );
   return (
-    <article className={`ocard ${o.status === "pending_confirm" || o.status === "refund_due" || trouble || slow || unrefunded ? "alert" : ""}`}>
+    <article className={`ocard ${o.status === "pending_confirm" || o.qrClaimed || o.status === "refund_due" || trouble || slow || unrefunded ? "alert" : ""}`}>
       <header>
         <b>{o.code}</b>
-        <span className={`tag ${STATUS_TONE[o.status] ?? ""}`}>{STATUS_ZH[o.status]}</span>
+        <span className={`tag ${o.qrClaimed ? "red" : STATUS_TONE[o.status] ?? ""}`}>{o.qrClaimed ? "客人说已付，待核对" : byQr && o.status === "pending_payment" ? "等客人扫码付款" : STATUS_ZH[o.status]}</span>
         <span className="tag">{CHANNEL_ZH[o.channel]}</span>
       </header>
       <div><b>{delivery ? "配送" : "自取"}</b> · {fmtDate("zh", o.fulfilDate)} · {o.slot}</div>
@@ -71,7 +73,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
       {o.note && <div className="note">备注：{o.note}</div>}
       <div style={{ marginTop: 6 }}>
         合计 <b>{money(o.totalCents)}</b>{delivery && <span className="note">（含运费 {money(o.deliveryFeeCents)}）</span>} · {o.refundedCents > 0 && <span className="tag">已退 {money(o.refundedCents)}</span>} {owed === 0 ? <span className="tag ok">已付清</span>
-          : <span className="tag warn">{o.payMethod === "cash" ? "现金" : "线上"}待收 {money(owed)}</span>}
+          : <span className="tag warn">{o.payMethod === "cash" ? "现金" : byQr ? "扫码" : "线上"}待收 {money(owed)}</span>}
       </div>
       {o.paidCents > o.totalCents && <div><span className="tag red">多收了 {money(o.paidCents - o.totalCents)}，请退款</span></div>}
       {unrefunded && <div className="courier bad"><b>这张单已取消，还有 {money(o.paidCents)} 没退给客人。</b><div className="note">在下面“取消、退款”里退。退清后这张单才会从这里消失。</div></div>}
@@ -116,6 +118,14 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
         {delivery && <a className="btn sm" href={gmaps}>在地图上看</a>}
       </div>
       <div className="acts">
+        {qrWait && (
+          <div className={`courier ${o.qrClaimed ? "bad" : ""}`} style={{ gridColumn: "1/-1" }}>
+            <b>{o.qrClaimed ? `客人说已经扫码付了 ${money(o.totalCents)}。` : o.status === "expired" ? "这张单超时没付，已经取消。" : "客人还没说付款。"}</b>
+            <div className="note">打开店里收款户口的银行 App，看到这一笔 {money(o.totalCents)} 真的到账了（备注应该是 {o.code}），再按下面的按钮。客人发来的截图不算数。{o.status === "expired" && "如果钱其实到了，按确认会把这张单恢复。"}</div>
+            <form action={actQrConfirm} style={{ marginTop: 8 }}>{hidden}<ConfirmButton className={`btn block ${o.qrClaimed ? "pri" : ""}`} ask={`确定已经在银行 App 里看到 ${o.code} 的 ${money(o.totalCents)} 到账了吗？确认后这张单就订上了。`}>已核对到账 {money(o.totalCents)}，确认订单</ConfirmButton></form>
+            {o.status === "pending_payment" && <div className="note" style={{ marginTop: 6 }}>没收到钱，就在下面“取消、退款”里取消订单。</div>}
+          </div>
+        )}
         {o.status === "pending_confirm" && <form action={actConfirm}>{hidden}<button className="btn pri block">联系过了，确认订单（占名额）</button></form>}
         {o.status === "confirmed" && !delivery && advance("ready", "备好了")}
         {canCall && pinned && call(o.status === "confirmed" ? "备好了，叫车" : failed ? "重新叫车" : c?.status === "returned" ? "再送一次，叫车" : "叫车")}
@@ -158,8 +168,8 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
         {o.paidCents > 0 && (
           <form action={actRefund} className="rowform" style={{ marginTop: 10 }}>{hidden}
             <label>退多少（{currency}）<input name="amount" type="number" step="0.01" min="0.01" max={o.paidCents / 100} defaultValue={o.paidCents / 100} required /></label>
-            <label>怎么退<select name="mode" defaultValue={o.payMethod === "online" ? "original" : "cash"}>
-              <option value="original">原路退回</option>{(courier.cash || o.payMethod === "cash") && <option value="cash">退现金</option>}<option value="credit">记作店内余额</option>
+            <label>怎么退<select name="mode" defaultValue={o.payMethod === "online" ? "original" : byQr ? "transfer" : "cash"}>
+              {byQr ? <option value="transfer">店里已经转账退回（先转，再记）</option> : <option value="original">原路退回</option>}{(courier.cash || o.payMethod === "cash") && <option value="cash">退现金</option>}<option value="credit">记作店内余额</option>
             </select></label>
             <label>原因<input name="reason" required /></label>
             <ConfirmButton className="btn sm" ask={`确定给 ${o.code} 退款吗？`}>退款</ConfirmButton>

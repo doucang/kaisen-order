@@ -8,7 +8,7 @@ import { isTestMode } from "@/payments/webhook";
 import { isCourierTest } from "@/delivery";
 import { deliveryConf } from "@/core/courier";
 import { fmtDate, fmtTime, pick, tr, type Key } from "@/i18n";
-import { payAgain } from "../../actions";
+import { payAgain, saidPaid } from "../../actions";
 import Refresher from "./Refresher";
 import { RememberOrder } from "../../MyOrders";
 
@@ -32,6 +32,8 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
   const testCourier = isCourierTest();
   const tone = ["confirmed", "ready", "out_for_delivery", "completed"].includes(o.status) ? "ok"
     : ["cancelled", "expired", "refund_due"].includes(o.status) ? "bad" : "warn";
+  const byQr = o.payMethod === "qr";
+  const qr = s.payQr;
   const waiting = o.status === "pending_payment" || o.status === "pending_confirm";
   const delivery = o.fulfil === "delivery";
   const moving = ["confirmed", "ready", "out_for_delivery"].includes(o.status);
@@ -48,15 +50,33 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
   const wa = s.whatsapp ? `https://wa.me/${s.whatsapp}?text=${encodeURIComponent(`${t("order")} ${o.code}`)}` : null;
   return (
     <>
-      {isTestMode() && <div className="testbar">{t("testMode")}</div>}
+      {isTestMode() && !byQr && <div className="testbar">{t("testMode")}</div>}
       <div className="top"><b>{pick(lang, store.nameZh, store.nameEn)}</b><a href={menuUrl}>{t("back")}</a></div>
       <main className="wrap" style={{ maxWidth: 620 }}>
         <RememberOrder slug={slug} url={`/${slug}/o/${token}`} code={o.code} />
         {waiting && <Refresher everyMs={5000} />}
         {!waiting && moving && <Refresher everyMs={delivery ? 15000 : 60000} />}
         <h1>{t("order")} {o.code}</h1>
-        <div className={`status ${tone}`}>{t(("st_" + o.status) as Key)}</div>
-        {o.status === "pending_payment" && (
+        <div className={`status ${tone}`}>{t(o.status === "pending_payment" && o.qrClaimed ? "st_qr_checking" : ("st_" + o.status) as Key)}</div>
+        {o.status === "pending_payment" && byQr && (
+          <div className="panel payqr">
+            <h3>{t("qrTitle")}</h3>
+            <div className="sum big"><span>{t("qrAmount")}</span><span>{money(owed)}</span></div>
+            <div className="sum"><span>{t("qrRef")}</span><b>{o.code}</b></div>
+            {qr?.payee && <div className="sum"><span>{t("qrPayee")}</span><b>{qr.payee}</b></div>}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {qr?.image && <img className="qrimg" src={qr.image} alt={t("qrTitle")} width={280} height={280} />}
+            <p className="note">{t("qrHow")}</p>
+            <p className="note"><b>{t("qrReal")}</b></p>
+            {o.qrClaimed ? <p className="note" role="status" style={{ marginTop: 8 }}><b>{t("qrChecking")}</b></p> : (
+              <>
+                <form action={saidPaid.bind(null, slug, token)} style={{ marginTop: 10 }}><button className="btn pri block">{t("qrSaidPaid", { amt: money(owed) })}</button></form>
+                {o.holdExpiresAt && <p className="note" style={{ marginTop: 8 }}>{t("holdUntil", { time: fmtTime(o.holdExpiresAt, s.timezone) })}</p>}
+              </>
+            )}
+          </div>
+        )}
+        {o.status === "pending_payment" && !byQr && (
           <>
             {o.payUrl ? <a className="btn pri block" href={o.payUrl}>{t("payNow")} {money(owed)}</a>
               : <form action={payAgain.bind(null, slug, token)}><button className="btn pri block">{t("payRetry")} {money(owed)}</button></form>}
@@ -102,7 +122,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
           <div className="sum"><span>{t("paid")}</span><span>{money(o.paidCents + o.refundedCents)}</span></div>
           {o.refundedCents > 0 && <div className="sum"><span>{t("refunded")}</span><span>{money(o.refundedCents)}</span></div>}
           {owed > 0 && !["cancelled", "expired"].includes(o.status) && (
-            <div className="sum"><span>{t("toPay")} ({t(o.payMethod === "cash" ? "payCash" : "payOnline")})</span><b>{money(owed)}</b></div>
+            <div className="sum"><span>{t("toPay")} ({t(o.payMethod === "cash" ? "payCash" : byQr ? "payQr" : "payOnline")})</span><b>{money(owed)}</b></div>
           )}
         </div>
         <p className="note" style={{ marginTop: 14 }}>{t("keepLink")}</p>

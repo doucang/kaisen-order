@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { auditLog, batchItems, batches, products, pushSubs, staff, stores, type OrderStatus } from "@/db/schema";
 import { hashPin, verifyPin, type Session } from "@/core/auth";
-import { advanceOrder, confirmCashOrder, refundOrder, rescheduleOrder, type RefundMode } from "@/core/orders";
+import { advanceOrder, confirmCashOrder, confirmQrPayment, refundOrder, rescheduleOrder, type RefundMode } from "@/core/orders";
 import { bookCourier, cancelCourier, cancelOrderAndCourier, pretendDriver, returnToStore, tipCourier } from "@/core/delivery";
 import type { CourierStatus } from "@/delivery/provider";
 import { deliveryConf } from "@/core/courier";
@@ -69,6 +69,11 @@ async function run(formData: FormData, roles: Role[], fallback: string, fn: (db:
 
 export async function actConfirm(formData: FormData) {
   await run(formData, ["owner", "staff"], "/admin", (db, s) => confirmCashOrder(db, s.storeId, num(formData, "orderId"), s.staffId));
+}
+
+/** The money for a QR order is in the bank account: staff looked. */
+export async function actQrConfirm(formData: FormData) {
+  await run(formData, ["owner", "staff"], "/admin", (db, s) => confirmQrPayment(db, s.storeId, num(formData, "orderId"), s.staffId));
 }
 
 export async function actAdvance(formData: FormData) {
@@ -396,6 +401,17 @@ export async function actStoreProfile(formData: FormData) {
     const [store] = await db.select().from(stores).where(eq(stores.id, s.storeId));
     await db.update(stores).set({ nameZh, nameEn: nameEn || nameZh, settings: { ...store.settings, heroImage: heroImage || undefined, gallery } }).where(eq(stores.id, s.storeId));
     await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: "store_profile", detail: { nameZh, nameEn, heroImage, gallery } });
+  });
+}
+
+/** The store's own payment QR: the picture customers scan, and whose name their app will show. */
+export async function actPayQr(formData: FormData) {
+  await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
+    const image = str(formData, "qrImage"), payee = str(formData, "qrPayee").trim().slice(0, 60);
+    const on = formData.get("qrOn") === "on";
+    if (image && !isOwnImage(image)) throw new OrderError("bad_image");
+    if (on && (!image || !payee)) throw new OrderError("bad_payqr");
+    await patchSettings(db, s, { payQr: { on, image, payee } }, "payqr_changed");
   });
 }
 

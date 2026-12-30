@@ -12,6 +12,8 @@ export interface OrderView extends Order {
   refundedCents: number;
   /** Still to collect. A refund never turns into a debt. */
   owedCents: number;
+  /** A QR order whose customer says the money has been sent; staff have not confirmed it yet. */
+  qrClaimed: boolean;
   noShowCount: number;
   /** The newest courier booking, if a driver was ever called. */
   courier: typeof deliveries.$inferSelect | null;
@@ -28,6 +30,9 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
   const custIds = [...new Set(rows.map((o) => o.customerId).filter((x): x is number => x != null))];
   const cust = custIds.length
     ? await db.select({ id: customers.id, n: customers.noShowCount }).from(customers).where(inArray(customers.id, custIds)) : [];
+  const claims = await db.select({ orderId: payments.orderId }).from(payments)
+    .where(and(inArray(payments.orderId, ids), eq(payments.method, "qr"), eq(payments.kind, "charge"), eq(payments.status, "pending")));
+  const claimed = new Set(claims.map((c) => c.orderId));
   const sum = (orderId: number, kind: "charge" | "refund") => paid.find((p) => p.orderId === orderId && p.kind === kind)?.n ?? 0;
   const noShow = new Map(cust.map((c) => [c.id, c.n]));
   const booked = await db.select().from(deliveries).where(inArray(deliveries.orderId, ids)).orderBy(asc(deliveries.id));
@@ -37,7 +42,7 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
     const refunded = -sum(o.id, "refund");
     return {
       ...o, items: items.filter((i) => i.orderId === o.id),
-      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0),
+      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0), qrClaimed: claimed.has(o.id),
       noShowCount: o.customerId ? noShow.get(o.customerId) ?? 0 : 0, courier: courier.get(o.id) ?? null,
     };
   });
@@ -104,6 +109,8 @@ export async function prepList(db: DB, storeId: number, date: string): Promise<P
 
 export interface DayClose {
   onlineCents: number; onlineFeeCents: number; cashCents: number;
+  /** Paid into the store's bank account by QR and confirmed by staff; and sent back from it. */
+  qrCents: number; refundQrCents: number;
   refundOnlineCents: number; refundCashCents: number; refundCreditCents: number;
   cashRows: { orderCode: string; amountCents: number; staffName: string | null; at: Date; kind: string }[];
   countedCents: number | null;
@@ -121,10 +128,12 @@ export async function dayClose(db: DB, storeId: number, date: string, timeZone: 
   }).from(payments).innerJoin(orders, eq(orders.id, payments.orderId)).leftJoin(staff, eq(staff.id, payments.staffId))
     .where(and(eq(payments.storeId, storeId), eq(payments.status, "succeeded"), gte(payments.settledAt, from), lt(payments.settledAt, to)))
     .orderBy(asc(payments.settledAt));
-  const d: DayClose = { onlineCents: 0, onlineFeeCents: 0, cashCents: 0, refundOnlineCents: 0, refundCashCents: 0, refundCreditCents: 0, cashRows: [], countedCents: null, deliveryFeesCents: 0, courierCostCents: 0, courierRows: [] };
+  const d: DayClose = { onlineCents: 0, onlineFeeCents: 0, cashCents: 0, qrCents: 0, refundQrCents: 0, refundOnlineCents: 0, refundCashCents: 0, refundCreditCents: 0, cashRows: [], countedCents: null, deliveryFeesCents: 0, courierCostCents: 0, courierRows: [] };
   for (const r of rows) {
     if (r.kind === "charge" && r.method === "online") { d.onlineCents += r.amountCents; d.onlineFeeCents += r.feeCents; }
+    else if (r.kind === "charge" && r.method === "qr") d.qrCents += r.amountCents;
     else if (r.kind === "charge") d.cashCents += r.amountCents;
+    else if (r.method === "qr") d.refundQrCents += -r.amountCents;
     else if (r.method === "online") d.refundOnlineCents += -r.amountCents;
     else if (r.method === "cash") d.refundCashCents += -r.amountCents;
     else d.refundCreditCents += -r.amountCents;

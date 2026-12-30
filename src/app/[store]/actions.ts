@@ -1,7 +1,7 @@
 "use server";
 import { z } from "zod";
 import { getDb } from "@/db/client";
-import { expireHolds, placeOrder, retryPayment } from "@/core/orders";
+import { claimQrPaid, expireHolds, placeOrder, retryPayment } from "@/core/orders";
 import { getOrderByToken } from "@/core/reports";
 import { redirect } from "next/navigation";
 import { OrderError } from "@/core/types";
@@ -37,7 +37,7 @@ const Input = z.object({
   placeId: z.string().max(300).nullable().optional(),
   shownFeeCents: z.number().int().min(0).optional(),
   note: z.string().max(500).optional(),
-  payMethod: z.enum(["online", "cash"]),
+  payMethod: z.enum(["online", "cash", "qr"]),
   lang: z.enum(["zh", "en"]),
 });
 
@@ -69,6 +69,18 @@ export async function payAgain(storeSlug: string, token: string) {
     if (!(e instanceof OrderError)) throw e;
   }
   redirect(url);
+}
+
+/** "I have paid" under the store's QR on the order page. Staff still have to see the money. */
+export async function saidPaid(storeSlug: string, token: string) {
+  if (/^[\w-]{8,80}$/.test(token) && (await calm("paid", 20, 10 * 60_000))) {
+    try {
+      await claimQrPaid(await getDb(), storeSlug, token);
+    } catch (e) {
+      if (!(e instanceof OrderError)) throw e;
+    }
+  }
+  redirect(`/${storeSlug}/o/${token}`);
 }
 
 /** Where the orders noted on a phone stand now. The tokens are the secret links the phone already holds. */

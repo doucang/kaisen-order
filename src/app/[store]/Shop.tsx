@@ -214,7 +214,9 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
   const total = subtotal + fee;
   const belowMin = fulfil === "delivery" && subtotal < s.deliveryMinCents;
   const cashBlocked = fulfil === "delivery" && total > s.cashDeliveryCapCents;
-  const payMethod = !s.acceptCash || cashBlocked ? "online" : pay;
+  // The store's own QR, when it is on, takes the place of the payment page.
+  const direct = s.payQr?.on && s.payQr.image ? "qr" : "online";
+  const payMethod = !s.acceptCash || cashBlocked || pay !== "cash" ? direct : "cash";
   const quoteKey: Key = quote && !quote.ok ? FEE_PROBLEM[quote.code] ?? "quoteFail" : "quoteFail";
   const quoteProblem = quote && !quote.ok ? t(quoteKey, { km: String(quote.detail?.maxKm ?? s.delivery?.maxKm ?? "") }) : "";
 
@@ -472,7 +474,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
           {s.acceptCash ? (
             <div className="field"><span>{t("payHow")}</span>
               <div className="seg">
-                <button className="opt" aria-pressed={payMethod === "online"} onClick={() => setPay("online")}>
+                <button className="opt" aria-pressed={payMethod !== "cash"} onClick={() => setPay("online")}>
                   {t("payOnline")}<small>{t("payOnlineSub")}</small>
                 </button>
                 <button className="opt" disabled={cashBlocked} aria-pressed={payMethod === "cash"} onClick={() => setPay("cash")}>
@@ -480,7 +482,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
                 </button>
               </div>
             </div>
-          ) : <p className="note" style={{ marginTop: 12 }}>{t("payOnlineOnly")}</p>}
+          ) : <p className="note" style={{ marginTop: 12 }}>{t(direct === "qr" ? "payQrOnly" : "payOnlineOnly")}</p>}
 
           <div style={{ marginTop: 14 }}>
             <div className="sum"><span>{t("subtotal")}</span><span>{money(subtotal)}</span></div>
@@ -489,7 +491,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
           </div>
           {error && <p className="err" role="alert" style={{ marginTop: 10 }}>{error}</p>}
           <button className="btn pri block" style={{ marginTop: 12 }} disabled={cart.length === 0 || !canOrder || pending} onClick={submit}>
-            {pending ? t("sending") : t(payMethod === "online" ? "placeOnline" : "placeCash", { amt: money(total) })}
+            {pending ? t("sending") : t(payMethod === "qr" ? "placeQr" : payMethod === "online" ? "placeOnline" : "placeCash", { amt: money(total) })}
           </button>
         </section>
       </div>

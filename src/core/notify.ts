@@ -30,7 +30,7 @@ interface OrderLike {
 }
 
 /** "新订单 K0012 · RM98" with when, who and what, short enough for a lock screen. */
-export async function notifyOrder(tx: Conn, o: OrderLike, kind: "paid" | "cash_pending" | "refund_due" | "extra_payment" | "amount_mismatch") {
+export async function notifyOrder(tx: Conn, o: OrderLike, kind: "paid" | "cash_pending" | "qr_claimed" | "refund_due" | "extra_payment" | "amount_mismatch") {
   const [store] = await tx.select({ settings: stores.settings }).from(stores).where(eq(stores.id, o.storeId));
   const items = await tx.select({ nameZh: orderItems.nameZh, qty: orderItems.qty }).from(orderItems).where(eq(orderItems.orderId, o.id)).orderBy(asc(orderItems.id));
   const money = formatMoney(o.totalCents, store?.settings.currency);
@@ -39,6 +39,7 @@ export async function notifyOrder(tx: Conn, o: OrderLike, kind: "paid" | "cash_p
   const title = {
     paid: `新订单 ${o.code} · ${money}`,
     cash_pending: `现金单 ${o.code} 等你确认 · ${money}`,
+    qr_claimed: `${o.code} 客人说已扫码付款 ${money}，请核对到账`,
     refund_due: `${o.code} 要退款：付款时已经订完`,
     extra_payment: `${o.code} 多收了一笔钱，请退款`,
     amount_mismatch: `${o.code} 收到的金额和账单对不上`,

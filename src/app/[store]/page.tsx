@@ -4,7 +4,7 @@ import { siteOrigin } from "../lib/session";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/client";
 import { getMenu, getStore } from "@/core/catalog";
-import { expireHolds } from "@/core/orders";
+import { expireHolds, qrOn } from "@/core/orders";
 import { isTestMode } from "@/payments/webhook";
 import type { Lang } from "@/core/types";
 import { tr, pick } from "@/i18n";
@@ -66,7 +66,7 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
   const t = tr(lang);
   return (
     <>
-      {isTestMode() && <div className="testbar">{t("testMode")}</div>}
+      {isTestMode() && !qrOn(store.settings) && <div className="testbar">{t("testMode")}</div>}
       <div className="top">
         <b>{pick(lang, store.nameZh, store.nameEn)}</b>
         <a href={lang === "zh" ? `/${slug}?lang=en` : `/${slug}`}>{lang === "zh" ? "English" : "中文"}</a>

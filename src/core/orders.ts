@@ -43,7 +43,7 @@ export interface PlaceOrderInput {
   /** The delivery fee the customer was shown; an order is refused rather than charged a different one. */
   shownFeeCents?: number;
   note?: string;
-  payMethod: "online" | "cash";
+  payMethod: "online" | "cash" | "qr";
   lang?: Lang;
 }
 
@@ -198,6 +198,10 @@ export interface PlacedOrder { order: Order; payUrl: string | null }
 export const MAX_UNPAID_PER_PHONE = 3;
 export const MAX_UNPAID_PER_STORE = 60;
 
+/** A customer paying by QR gets at least this long before the held stock is released. */
+export const QR_HOLD_MIN = 30;
+export const qrOn = (s: { payQr?: { on: boolean; image: string } }) => !!s.payQr?.on && !!s.payQr.image;
+
 export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInput, now = new Date(), courier?: CourierProvider): Promise<PlacedOrder> {
   await expireHolds(db, now);
   const [store] = await db.select().from(stores).where(eq(stores.slug, storeSlug));
@@ -208,6 +212,8 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
   if (!name) throw new OrderError("name_required");
   if (phone.length < 9 || phone.length > 15) throw new OrderError("phone_invalid");
   if (input.payMethod === "cash" && !s.acceptCash) throw new OrderError("cash_off");
+  // The store's QR, when on, is how orders are paid: the payment page is not offered beside it.
+  if ((input.payMethod === "qr") !== qrOn(s) && input.payMethod !== "cash") throw new OrderError("pay_method_off");
 
   // Unpaid orders hold stock for a while. Neither one phone number nor a flood of made-up ones may tie up the shelf.
   const holding = await db.select({ phone: orders.customerPhone }).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.status, "pending_payment")));
@@ -250,7 +256,10 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
     const [customer] = await tx.insert(customers).values({ storeId: store.id, phone, name })
       .onConflictDoUpdate({ target: [customers.storeId, customers.phone], set: { name } }).returning();
 
-    const online = input.payMethod === "online";
+    const byQr = input.payMethod === "qr";
+    // Both wait for money with the stock held; a QR payer needs longer, to open the banking app and type the amount.
+    const online = input.payMethod === "online" || byQr;
+    const holdMin = byQr ? Math.max(s.holdMinutes, QR_HOLD_MIN) : s.holdMinutes;
     const delivery = input.fulfil === "delivery";
     const pinned = delivery && Number.isFinite(input.lat) && Number.isFinite(input.lng);
     const [created] = await tx.insert(orders).values({
@@ -265,7 +274,7 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
       note: (input.note ?? "").trim().slice(0, 500), lang: input.lang ?? "zh",
       subtotalCents, deliveryFeeCents, totalCents,
       status: online ? "pending_payment" : "pending_confirm",
-      holdExpiresAt: online ? new Date(now.getTime() + s.holdMinutes * 60_000) : null,
+      holdExpiresAt: online ? new Date(now.getTime() + holdMin * 60_000) : null,
       deliveryMethod: input.fulfil === "delivery" ? "lalamove" : null, distanceM: quoted?.distanceM ?? null,
     }).returning();
     await tx.insert(orderItems).values(lines.map((l) => ({ orderId: created.id, ...l })));
@@ -276,6 +285,8 @@ export async function placeOrder(db: DB, storeSlug: string, input: PlaceOrderInp
     return { ...created, stockHeld: online };
   });
 
+  // Paid by QR: the order page shows the code; nothing to tell staff until the customer says they paid.
+  if (order.payMethod === "qr") return { order, payUrl: null };
   if (order.payMethod !== "online") {
     noticeAdded();
     return { order, payUrl: null };
@@ -315,7 +326,7 @@ export async function retryPayment(db: DB, storeSlug: string, token: string, now
   await expireHolds(db, now);
   const [row] = await db.select({ order: orders }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId))
     .where(and(eq(stores.slug, storeSlug), eq(orders.token, token)));
-  if (!row || row.order.status !== "pending_payment") throw new OrderError("bad_status");
+  if (!row || row.order.status !== "pending_payment" || row.order.payMethod === "qr") throw new OrderError("bad_status");
   const [open] = await db.select().from(payments)
     .where(and(eq(payments.orderId, row.order.id), eq(payments.kind, "charge"), eq(payments.status, "pending")));
   if (open?.payUrl) return open.payUrl;
@@ -324,6 +335,50 @@ export async function retryPayment(db: DB, storeSlug: string, token: string, now
   } catch {
     throw new OrderError("payment_unavailable");
   }
+}
+
+/**
+ * The customer says they have paid by QR. Nothing is confirmed yet: the order
+ * stops counting down, and staff are told to look for the money.
+ */
+export async function claimQrPaid(db: DB, storeSlug: string, token: string, now = new Date()) {
+  await expireHolds(db, now);
+  const told = await db.transaction(async (tx) => {
+    const [row] = await tx.select({ order: orders }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId))
+      .where(and(eq(stores.slug, storeSlug), eq(orders.token, token))).for("update");
+    const o = row?.order;
+    if (!o || o.payMethod !== "qr" || o.status !== "pending_payment") throw new OrderError("bad_status");
+    const [claim] = await tx.select().from(payments).where(and(eq(payments.orderId, o.id), eq(payments.method, "qr"), eq(payments.status, "pending")));
+    if (claim) return false;
+    await tx.insert(payments).values({ storeId: o.storeId, orderId: o.id, kind: "charge", method: "qr", amountCents: o.totalCents, status: "pending" });
+    await tx.update(orders).set({ holdExpiresAt: null, updatedAt: new Date() }).where(eq(orders.id, o.id));
+    await audit(tx, o.storeId, "qr_claimed", o.id, null);
+    await notifyOrder(tx, o, "qr_claimed");
+    return true;
+  });
+  if (told) noticeAdded();
+}
+
+/**
+ * Staff have seen the money in the store's bank account. This is the only
+ * thing that makes a QR order real. An order that ran out of time while the
+ * customer was paying is taken back in, if what it ordered is still there.
+ */
+export async function confirmQrPayment(db: DB, storeId: number, orderId: number, staffId: number) {
+  await db.transaction(async (tx) => {
+    const o = await loadForStaff(tx, storeId, orderId);
+    if (o.payMethod !== "qr" || !["pending_payment", "expired"].includes(o.status)) throw new OrderError("bad_status");
+    if (o.status === "expired") {
+      const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId, o.id));
+      await reserveStock(tx, o, lines);
+    }
+    const settled = { status: "succeeded" as const, staffId, settledAt: new Date() };
+    const [claim] = await tx.select().from(payments).where(and(eq(payments.orderId, o.id), eq(payments.method, "qr"), eq(payments.kind, "charge"), eq(payments.status, "pending")));
+    if (claim) await tx.update(payments).set({ ...settled, amountCents: o.totalCents }).where(eq(payments.id, claim.id));
+    else await tx.insert(payments).values({ storeId, orderId: o.id, kind: "charge", method: "qr", amountCents: o.totalCents, ...settled });
+    await setStatus(tx, o.id, "confirmed", { holdExpiresAt: null });
+    await audit(tx, storeId, "qr_confirmed", o.id, staffId, { amountCents: o.totalCents, claimed: !!claim });
+  });
 }
 
 /** Release stock of online orders that were not paid in time. Safe to call often. */
@@ -483,6 +538,8 @@ export async function cancelOrder(db: DB, storeId: number, orderId: number, staf
     if (!["pending_confirm", "pending_payment", "confirmed", "ready", "out_for_delivery"].includes(o.status)) throw new OrderError("bad_status");
     await releaseStock(tx, o);
     await setStatus(tx, o.id, "cancelled");
+    // A QR payment the customer reported but staff never saw is no longer awaited.
+    await tx.update(payments).set({ status: "expired" }).where(and(eq(payments.orderId, o.id), eq(payments.method, "qr"), eq(payments.status, "pending")));
     if (opts.noShow && o.customerId) {
       await tx.update(customers).set({ noShowCount: sql`${customers.noShowCount} + 1` }).where(eq(customers.id, o.customerId));
     }
@@ -490,7 +547,8 @@ export async function cancelOrder(db: DB, storeId: number, orderId: number, staf
   });
 }
 
-export type RefundMode = "original" | "cash" | "credit";
+/** "transfer": staff send the money back from the store's bank account themselves and record it here. */
+export type RefundMode = "original" | "cash" | "credit" | "transfer";
 
 /**
  * Return part or all of what an order has paid. Recorded as a negative payment
@@ -514,7 +572,7 @@ export async function refundOrder(db: DB, storeId: number, orderId: number, amou
       storeId, orderId: o.id, kind: "refund", amountCents: -amountCents,
       // A refund through the provider is only final once the provider accepts it.
       status: viaProvider ? "pending" : "succeeded", settledAt: viaProvider ? null : new Date(),
-      method: viaProvider ? "online" : mode, provider: viaProvider ? charge.provider : null,
+      method: viaProvider ? "online" : mode === "transfer" ? "qr" : mode, provider: viaProvider ? charge.provider : null,
       reason: reason.trim(), staffId,
     }).returning({ id: payments.id });
     if (!viaProvider && o.status === "refund_due" && amountCents === available) await setStatus(tx, o.id, "cancelled");

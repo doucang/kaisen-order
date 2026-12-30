@@ -2,7 +2,7 @@ import Link from "next/link";
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
 import { batchItems, batches, orders, products, pushSubs, staff, stores, type OrderStatus } from "@/db/schema";
-import { expireHolds, type Store } from "@/core/orders";
+import { expireHolds, qrOn, type Store } from "@/core/orders";
 import { dayClose, listOrders, OPEN_STATUSES, prepList } from "@/core/reports";
 import { formatMoney } from "@/core/money";
 import { addDays, localParts, toLocalInput } from "@/core/time";
@@ -17,7 +17,7 @@ import { isTestMode } from "@/payments/webhook";
 import { latestBatch, nextBatchPlan, type BatchPlan } from "@/core/batches";
 import { canBackup, lastBackup } from "@/core/backup";
 import { vapid } from "@/core/push";
-import { actBackupNow, actBatchClose, actBatchEdit, actBatchNew, actBatchRepeat, actCashCount, actDelivery, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotBook, actSlotReady, actStaffAdd, actStaffRemove, actStockAll, actStoreProfile, logout } from "./actions";
+import { actPayQr, actBackupNow, actBatchClose, actBatchEdit, actBatchNew, actBatchRepeat, actCashCount, actDelivery, actPause, actPin, actProduct, actQuotaAll, actSettings, actSlotBook, actSlotReady, actStaffAdd, actStaffRemove, actStockAll, actStoreProfile, logout } from "./actions";
 import { actPushRemove } from "./push";
 import PushSetup from "./PushSetup";
 import ImageField from "./ImageField";
@@ -56,7 +56,7 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
     .where(and(eq(orders.storeId, store.id), eq(orders.status, "confirmed")));
   const close = await dayClose(db, store.id, today, s.timezone);
   // What came in today less what went back, so a refunded test order does not read as takings.
-  const net = money(close.onlineCents + close.cashCents - close.refundOnlineCents - close.refundCashCents);
+  const net = money(close.onlineCents + close.qrCents + close.cashCents - close.refundOnlineCents - close.refundQrCents - close.refundCashCents);
   const err = one(sp.err);
   const pushKey = (await vapid(db)).publicKey;
   // Pre-orders need an arrival that is still taking orders. The owner is told when there is none.
@@ -85,7 +85,7 @@ export default async function Admin({ searchParams }: PageProps<"/admin">) {
         {session.role === "owner" && !isCourierTest() && !deliveryConf(s).pickup.address.trim() && s.deliverySlots.length > 0 && (
           <p className="banner" role="alert">还没填司机取货的地址，客人现在算不出运费、下不了配送单。<Link href="/admin?tab=settings" prefetch={false} style={{ color: "#fff" }}>去“设置”里的“配送”填上</Link></p>
         )}
-        {courierMode() === "live" && isTestMode() && (
+        {courierMode() === "live" && isTestMode() && !qrOn(s) && (
           <p className="banner" role="alert">注意：叫车已经是真的，按“叫车”会来真司机、从 Lalamove 钱包扣真钱；但客人付款还是模拟的，没有真收到钱。现在只给自己人试，不要把点单链接发给客人。</p>
         )}
         {next && tab !== "settings" && (
@@ -233,6 +233,7 @@ async function Cash({ db, store, today, date }: { db: DB; store: Store; today: s
   const cash = !!s.acceptCash || c.cashRows.length > 0 || c.countedCents != null;
   const rows: [string, string][] = [
     ["线上收款", money(c.onlineCents)], ["其中手续费", money(c.onlineFeeCents)], ["线上原路退回", money(c.refundOnlineCents)],
+    ...(qrOn(s) || c.qrCents > 0 || c.refundQrCents > 0 ? [["扫码收款（店员已核对）", money(c.qrCents)], ["转账退回", money(c.refundQrCents)], ["扫码净收", money(c.qrCents - c.refundQrCents)]] as [string, string][] : []),
     ...(cash ? [["现金收款", money(c.cashCents)], ["退现金", money(c.refundCashCents)]] as [string, string][] : []),
     ...(cash || c.refundCreditCents > 0 ? [["记作店内余额", money(c.refundCreditCents)]] as [string, string][] : []),
   ];
@@ -405,6 +406,15 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
           <label className="check"><input type="checkbox" name="thermalBag" defaultChecked={dc.thermalBag} />摩托车要带保温袋的（Lalamove 可能另收一点钱，算进运费）</label>
           <label className="check"><input type="checkbox" name="acceptCash" defaultChecked={!!s.acceptCash} />也收现金（现在不用，以后店里柜台再开）</label>
           <button className="btn sea">保存配送设置</button>
+        </form>
+
+        <h2 style={{ marginTop: 28 }}>扫码收款</h2>
+        <p className="note">用店里自己的收款码（DuitNow、TNG 这类立牌上的码）收钱。客人下单后看到这张码和要付的金额，付完按“我已付款”；店员在银行 App 里看到钱到了，再在订单上按“确认”。银行不会自动通知网站，所以每一笔都要人核对。打开以后，客人就不再走线上付款页。</p>
+        <form action={actPayQr} className="rowform">{back}
+          <ImageField name="qrImage" label="收款码图片（要清楚、正对着拍，或者用银行 App 里导出的图）" initial={[s.payQr?.image ?? ""]} />
+          <label>收款户名（客人扫码后 App 里会显示的名字，方便他核对）<input name="qrPayee" defaultValue={s.payQr?.payee ?? ""} maxLength={60} /></label>
+          <label className="check"><input type="checkbox" name="qrOn" defaultChecked={!!s.payQr?.on} />用这张码收款</label>
+          <button className="btn sea">保存扫码收款</button>
         </form>
 
         <h2 style={{ marginTop: 28 }}>接单规则</h2>

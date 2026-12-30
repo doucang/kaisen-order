@@ -41,6 +41,11 @@ export interface StoreSettings {
   cashDeliveryCapCents: number;
   /** Courier delivery. Absent on stores created before it existed: see deliveryConf(). */
   delivery?: Partial<DeliveryConf>;
+  /**
+   * Pay by scanning the store's own bank QR (a DuitNow stand). The bank does not tell the site that money
+   * arrived, so staff check their banking app and confirm each order by hand. While on, it replaces the payment page.
+   */
+  payQr?: { on: boolean; image: string; payee: string };
   /** Cash is off unless a store turns it on (a counter in a physical shop, later). */
   acceptCash?: boolean;
   // Online payment hold
