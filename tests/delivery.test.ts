@@ -259,6 +259,15 @@ describe("playing the driver while no real one can come", () => {
     expect(await code(() => pretendDriver(db, storeId, o.id, "on_going", staffId))).toBe("bad_status");
     expect((await trip(o.id)).status).toBe("assigning");
   });
+
+  it("never sends a real driver for an order paid on the simulated payment page", async () => {
+    const o = await paid();
+    vi.stubEnv("DELIVERY_PROVIDER", "lalamove");
+    vi.stubEnv("LALAMOVE_ENV", "production");
+    expect(await code(() => bookCourier(db, storeId, o.id, staffId, { early: true }, mockCourier))).toBe("mock_paid");
+    expect(await db.select().from(deliveries)).toHaveLength(0);
+    expect((await listOrders(db, storeId, { ids: [o.id] }))[0].mockPaid).toBe(true);
+  });
 });
 
 describe("when the courier does not give a price", () => {

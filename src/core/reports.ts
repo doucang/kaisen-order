@@ -14,6 +14,8 @@ export interface OrderView extends Order {
   owedCents: number;
   /** A QR order whose customer says the money has been sent; staff have not confirmed it yet. */
   qrClaimed: boolean;
+  /** "Paid" on the simulated payment page: no money was taken. */
+  mockPaid: boolean;
   noShowCount: number;
   /** The newest courier booking, if a driver was ever called. */
   courier: typeof deliveries.$inferSelect | null;
@@ -33,6 +35,9 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
   const claims = await db.select({ orderId: payments.orderId }).from(payments)
     .where(and(inArray(payments.orderId, ids), eq(payments.method, "qr"), eq(payments.kind, "charge"), eq(payments.status, "pending")));
   const claimed = new Set(claims.map((c) => c.orderId));
+  const mocks = await db.select({ orderId: payments.orderId }).from(payments)
+    .where(and(inArray(payments.orderId, ids), eq(payments.kind, "charge"), eq(payments.provider, "mock"), eq(payments.status, "succeeded")));
+  const mock = new Set(mocks.map((c) => c.orderId));
   const sum = (orderId: number, kind: "charge" | "refund") => paid.find((p) => p.orderId === orderId && p.kind === kind)?.n ?? 0;
   const noShow = new Map(cust.map((c) => [c.id, c.n]));
   const booked = await db.select().from(deliveries).where(inArray(deliveries.orderId, ids)).orderBy(asc(deliveries.id));
@@ -42,7 +47,7 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
     const refunded = -sum(o.id, "refund");
     return {
       ...o, items: items.filter((i) => i.orderId === o.id),
-      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0), qrClaimed: claimed.has(o.id),
+      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0), qrClaimed: claimed.has(o.id), mockPaid: mock.has(o.id),
       noShowCount: o.customerId ? noShow.get(o.customerId) ?? 0 : 0, courier: courier.get(o.id) ?? null,
     };
   });

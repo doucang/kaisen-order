@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { deliveries, orders, stores } from "@/db/schema";
+import { deliveries, orders, payments, stores } from "@/db/schema";
 import { courierMode, getCourier } from "@/delivery";
 import type { CourierProvider, CourierState, CourierStatus } from "@/delivery/provider";
 import { courierProblem, deliveryConf, quoteDelivery } from "./courier";
@@ -40,6 +40,12 @@ export async function bookCourier(
     const o = await loadForStaff(tx, storeId, orderId);
     if (o.fulfil !== "delivery" || !["confirmed", "ready"].includes(o.status)) throw new OrderError("bad_status");
     if (o.lat == null || o.lng == null) throw new OrderError("no_pin");
+    // A practice order "paid" on the simulated payment page took no money. A real driver costs real money.
+    if (courierMode() === "live") {
+      const [mock] = await tx.select({ id: payments.id }).from(payments)
+        .where(and(eq(payments.orderId, o.id), eq(payments.kind, "charge"), eq(payments.provider, "mock"), eq(payments.status, "succeeded")));
+      if (mock) throw new OrderError("mock_paid");
+    }
     // A driver comes within minutes, so calling one days ahead is a mistake unless staff say otherwise.
     const today = localParts(opts.now ?? new Date(), store.settings.timezone).date;
     if (o.fulfilDate !== today && !opts.early) throw new OrderError("not_today", { fulfilDate: o.fulfilDate });

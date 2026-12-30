@@ -5,7 +5,7 @@ import ConfirmButton from "../lib/ConfirmButton";
 import { actAdvance, actBook, actCancel, actConfirm, actCourierCancel, actCourierTip, actPretendDriver, actQrConfirm, actRefund, actReschedule } from "./actions";
 import { CHANNEL_ZH, COURIER_ZH, STATUS_TONE, STATUS_ZH, VEHICLE_ZH } from "./labels";
 
-export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; pretend: boolean; now: number; today: string; cash: boolean; slots: { pickup: string[]; delivery: string[] } }
+export interface CourierUi { vehicles: string[]; vehicle: string; test: boolean; pretend: boolean; liveCars: boolean; now: number; today: string; cash: boolean; slots: { pickup: string[]; delivery: string[] } }
 
 /** Shown while no real driver can come: what to press to see the rest of the journey. */
 const PRETEND: Record<string, [string, string][]> = {
@@ -35,7 +35,9 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
   const live = !!c && ["assigning", "on_going", "picked_up"].includes(c.status);
   const failed = !!c && ["canceled", "rejected", "expired"].includes(c.status);
   const waitedMin = c ? Math.max(0, Math.floor((courier.now - new Date(c.createdAt).getTime()) / 60_000)) : 0;
-  const canCall = delivery && !live && (o.status === "confirmed" || o.status === "ready");
+  // A practice order must not bring a real driver.
+  const practice = o.mockPaid && courier.liveCars;
+  const canCall = delivery && !live && !practice && (o.status === "confirmed" || o.status === "ready");
   const trouble = delivery && o.status === "ready" && failed;
   const slow = live && c!.status === "assigning" && waitedMin >= 10;
   // A driver arrives within minutes. For an order due another day the button asks first.
@@ -72,7 +74,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
       </div>
       {o.note && <div className="note">备注：{o.note}</div>}
       <div style={{ marginTop: 6 }}>
-        合计 <b>{money(o.totalCents)}</b>{delivery && <span className="note">（含运费 {money(o.deliveryFeeCents)}）</span>} · {o.refundedCents > 0 && <span className="tag">已退 {money(o.refundedCents)}</span>} {owed === 0 ? <span className="tag ok">已付清</span>
+        合计 <b>{money(o.totalCents)}</b>{delivery && <span className="note">（含运费 {money(o.deliveryFeeCents)}）</span>} · {o.refundedCents > 0 && <span className="tag">已退 {money(o.refundedCents)}</span>} {o.mockPaid && <span className="tag red">模拟付款，没有真收钱</span>} {owed === 0 ? <span className="tag ok">已付清</span>
           : <span className="tag warn">{o.payMethod === "cash" ? "现金" : byQr ? "扫码" : "线上"}待收 {money(owed)}</span>}
       </div>
       {o.paidCents > o.totalCents && <div><span className="tag red">多收了 {money(o.paidCents - o.totalCents)}，请退款</span></div>}
@@ -129,6 +131,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
         {o.status === "pending_confirm" && <form action={actConfirm}>{hidden}<button className="btn pri block">联系过了，确认订单（占名额）</button></form>}
         {o.status === "confirmed" && !delivery && advance("ready", "备好了")}
         {canCall && pinned && call(o.status === "confirmed" ? "备好了，叫车" : failed ? "重新叫车" : c?.status === "returned" ? "再送一次，叫车" : "叫车")}
+        {practice && delivery && ["confirmed", "ready"].includes(o.status) && <p className="note">这是试用时模拟付款的单，没有真收到钱，所以不能叫真车。不用了可以在下面取消。</p>}
         {o.status === "confirmed" && delivery && !live && advance("ready", "备好了，晚点再叫车", { pri: false })}
         {o.status === "ready" && !delivery && done}
       </div>

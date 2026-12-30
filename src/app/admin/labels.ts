@@ -17,6 +17,7 @@ export const VEHICLE_ZH: Record<string, string> = { MOTORCYCLE: "摩托车", CAR
 export const ERR_ZH: Record<string, string> = {
   sold_out: "名额或库存不够了，这张单确认不了。可以联系客人改单，或取消。",
   bad_status: "这张单的状态已经变了，请看最新状态。",
+  mock_paid: "这张单是模拟付款的试单，没有真收到钱，不能叫真车。",
   bad_payqr: "要打开扫码收款，先传收款码图片，并填上收款户名。",
   unpaid: "这张单还没收钱，请用“收到现金”的按钮完成。",
   refund_exceeds_paid: "退款金额超过了已收的钱。",
