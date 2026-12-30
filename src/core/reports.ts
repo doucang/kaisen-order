@@ -14,6 +14,8 @@ export interface OrderView extends Order {
   owedCents: number;
   /** A QR order whose customer says the money has been sent; staff have not confirmed it yet. */
   qrClaimed: boolean;
+  /** The payment screenshot sent with a QR payment, if any. Staff only. */
+  qrReceipt: string | null;
   /** "Paid" on the simulated payment page: no money was taken. */
   mockPaid: boolean;
   noShowCount: number;
@@ -32,9 +34,10 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
   const custIds = [...new Set(rows.map((o) => o.customerId).filter((x): x is number => x != null))];
   const cust = custIds.length
     ? await db.select({ id: customers.id, n: customers.noShowCount }).from(customers).where(inArray(customers.id, custIds)) : [];
-  const claims = await db.select({ orderId: payments.orderId }).from(payments)
-    .where(and(inArray(payments.orderId, ids), eq(payments.method, "qr"), eq(payments.kind, "charge"), eq(payments.status, "pending")));
-  const claimed = new Set(claims.map((c) => c.orderId));
+  const qrs = await db.select({ orderId: payments.orderId, status: payments.status, receipt: payments.receipt }).from(payments)
+    .where(and(inArray(payments.orderId, ids), eq(payments.method, "qr"), eq(payments.kind, "charge"), inArray(payments.status, ["pending", "succeeded"])));
+  const claimed = new Set(qrs.filter((c) => c.status === "pending").map((c) => c.orderId));
+  const receipts = new Map(qrs.filter((c) => c.receipt).map((c) => [c.orderId, c.receipt!]));
   const mocks = await db.select({ orderId: payments.orderId }).from(payments)
     .where(and(inArray(payments.orderId, ids), eq(payments.kind, "charge"), eq(payments.provider, "mock"), eq(payments.status, "succeeded")));
   const mock = new Set(mocks.map((c) => c.orderId));
@@ -47,7 +50,7 @@ async function hydrate(db: DB, rows: Order[]): Promise<OrderView[]> {
     const refunded = -sum(o.id, "refund");
     return {
       ...o, items: items.filter((i) => i.orderId === o.id),
-      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0), qrClaimed: claimed.has(o.id), mockPaid: mock.has(o.id),
+      paidCents: charged - refunded, refundedCents: refunded, owedCents: Math.max(o.totalCents - charged, 0), qrClaimed: claimed.has(o.id), qrReceipt: receipts.get(o.id) ?? null, mockPaid: mock.has(o.id),
       noShowCount: o.customerId ? noShow.get(o.customerId) ?? 0 : 0, courier: courier.get(o.id) ?? null,
     };
   });

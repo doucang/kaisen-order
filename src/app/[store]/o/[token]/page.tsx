@@ -10,6 +10,7 @@ import { deliveryConf } from "@/core/courier";
 import { fmtDate, fmtTime, pick, tr, type Key } from "@/i18n";
 import { payAgain, saidPaid } from "../../actions";
 import Refresher from "./Refresher";
+import ReceiptUpload from "./ReceiptUpload";
 import { RememberOrder } from "../../MyOrders";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
     : ["cancelled", "expired", "refund_due"].includes(o.status) ? "bad" : "warn";
   const byQr = o.payMethod === "qr";
   const qr = s.payQr;
+  const shotTexts = { sending: t("qrSending"), tooBig: t("qrTooBig"), badImage: t("qrBadImage"), slow: t("qrSlow"), late: t("qrLate"), fail: t("qrFail") };
   const waiting = o.status === "pending_payment" || o.status === "pending_confirm";
   const delivery = o.fulfil === "delivery";
   const moving = ["confirmed", "ready", "out_for_delivery"].includes(o.status);
@@ -68,9 +70,17 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
             {qr?.image && <img className="qrimg" src={qr.image} alt={t("qrTitle")} width={280} height={280} />}
             <p className="note">{t("qrHow")}</p>
             <p className="note"><b>{t("qrReal")}</b></p>
-            {o.qrClaimed ? <p className="note" role="status" style={{ marginTop: 8 }}><b>{t("qrChecking")}</b></p> : (
+            {o.qrClaimed ? (
               <>
-                <form action={saidPaid.bind(null, slug, token)} style={{ marginTop: 10 }}><button className="btn pri block">{t("qrSaidPaid", { amt: money(owed) })}</button></form>
+                <p className="note" role="status" style={{ marginTop: 8 }}><b>{t("qrChecking")}</b></p>
+                <p className="note">{t(o.qrReceipt ? "qrGot" : "qrNoShot")}</p>
+                <ReceiptUpload store={slug} token={token} primary={!o.qrReceipt} texts={{ ...shotTexts, pick: t(o.qrReceipt ? "qrSwap" : "qrAddShot") }} />
+              </>
+            ) : (
+              <>
+                <p className="note" style={{ marginTop: 8 }}>{t("qrAfter")}</p>
+                <ReceiptUpload store={slug} token={token} primary texts={{ ...shotTexts, pick: t("qrUpload") }} />
+                <form action={saidPaid.bind(null, slug, token)} style={{ marginTop: 8 }}><button className="link">{t("qrSaidPaid")}</button></form>
                 {o.holdExpiresAt && <p className="note" style={{ marginTop: 8 }}>{t("holdUntil", { time: fmtTime(o.holdExpiresAt, s.timezone) })}</p>}
               </>
             )}

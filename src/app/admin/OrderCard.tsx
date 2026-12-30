@@ -77,6 +77,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
         合计 <b>{money(o.totalCents)}</b>{delivery && <span className="note">（含运费 {money(o.deliveryFeeCents)}）</span>} · {o.refundedCents > 0 && <span className="tag">已退 {money(o.refundedCents)}</span>} {o.mockPaid && <span className="tag red">模拟付款，没有真收钱</span>} {owed === 0 ? <span className="tag ok">已付清</span>
           : <span className="tag warn">{o.payMethod === "cash" ? "现金" : byQr ? "扫码" : "线上"}待收 {money(owed)}</span>}
       </div>
+      {byQr && o.qrReceipt && !qrWait && <div><a className="link" href={`/admin/receipt/${o.qrReceipt}`} target="_blank" rel="noreferrer">看付款截图</a></div>}
       {o.paidCents > o.totalCents && <div><span className="tag red">多收了 {money(o.paidCents - o.totalCents)}，请退款</span></div>}
       {unrefunded && <div className="courier bad"><b>这张单已取消，还有 {money(o.paidCents)} 没退给客人。</b><div className="note">在下面“取消、退款”里退。退清后这张单才会从这里消失。</div></div>}
 
@@ -124,6 +125,10 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
           <div className={`courier ${o.qrClaimed ? "bad" : ""}`} style={{ gridColumn: "1/-1" }}>
             <b>{o.qrClaimed ? `客人说已经扫码付了 ${money(o.totalCents)}。` : o.status === "expired" ? "这张单超时没付，已经取消。" : "客人还没说付款。"}</b>
             <div className="note">打开店里收款户口的银行 App，看到这一笔 {money(o.totalCents)} 真的到账了（备注应该是 {o.code}），再按下面的按钮。客人发来的截图不算数。{o.status === "expired" && "如果钱其实到了，按确认会把这张单恢复。"}</div>
+            {o.qrReceipt ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <a href={`/admin/receipt/${o.qrReceipt}`} target="_blank" rel="noreferrer" className="receipt"><img src={`/admin/receipt/${o.qrReceipt}`} alt="客人传的付款截图" loading="lazy" /><span>客人传的付款截图，点开看大图。截图可以造假，只当线索。</span></a>
+            ) : o.qrClaimed && <div className="note"><b>客人没有传付款截图。</b></div>}
             <form action={actQrConfirm} style={{ marginTop: 8 }}>{hidden}<ConfirmButton className={`btn block ${o.qrClaimed ? "pri" : ""}`} ask={`确定已经在银行 App 里看到 ${o.code} 的 ${money(o.totalCents)} 到账了吗？确认后这张单就订上了。`}>已核对到账 {money(o.totalCents)}，确认订单</ConfirmButton></form>
             {o.status === "pending_payment" && <div className="note" style={{ marginTop: 6 }}>没收到钱，就在下面“取消、退款”里取消订单。</div>}
           </div>

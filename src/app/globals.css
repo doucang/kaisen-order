@@ -154,3 +154,5 @@ td:first-child{min-width:7.5em}
 .myorders li a{display:flex;align-items:center;gap:10px;min-height:48px;padding:6px 12px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:inherit}
 .pretend{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
 .payqr .qrimg{display:block;margin:12px auto;width:min(280px,80vw);height:auto;background:#fff;padding:8px;border-radius:10px;border:1px solid var(--line)}
+.receipt{display:flex;gap:10px;align-items:center;margin-top:8px;text-decoration:none;color:inherit;font-size:13px}
+.receipt img{width:72px;height:110px;object-fit:cover;object-position:top;border-radius:8px;border:1px solid var(--line);background:#fff;flex:none}

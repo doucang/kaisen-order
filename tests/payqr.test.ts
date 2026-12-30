@@ -117,6 +117,27 @@ describe("paying by the store's own QR", () => {
     expect(c.onlineCents).toBe(0);
   });
 
+  it("keeps the screenshot sent with a payment, and lets it be replaced until staff confirm", async () => {
+    const { order } = await placeOrder(db, "kaisen", pre(), NOW);
+    expect((await claimQrPaid(db, "kaisen", order.token, later(1), "a".repeat(24) + ".webp")).replaced).toBeNull();
+    expect((await getOrderByToken(db, storeId, order.token))!.qrReceipt).toBe("a".repeat(24) + ".webp");
+    // A better picture replaces the first; staff are not told twice.
+    expect((await claimQrPaid(db, "kaisen", order.token, later(2), "b".repeat(24) + ".webp")).replaced).toBe("a".repeat(24) + ".webp");
+    expect(await db.select().from(payments)).toHaveLength(1);
+    expect((await db.select().from(notices)).filter((n) => n.kind === "order_qr_claimed")).toHaveLength(1);
+    await confirmQrPayment(db, storeId, order.id, staffId);
+    expect((await listOrders(db, storeId, { ids: [order.id] }))[0].qrReceipt).toBe("b".repeat(24) + ".webp");
+    expect(await code(() => claimQrPaid(db, "kaisen", order.token, later(3), "c".repeat(24) + ".webp"))).toBe("bad_status");
+  });
+
+  it("a screenshot can follow a payment that was first reported without one", async () => {
+    const { order } = await placeOrder(db, "kaisen", pre(), NOW);
+    await claimQrPaid(db, "kaisen", order.token, later(1));
+    expect((await getOrderByToken(db, storeId, order.token))!.qrReceipt).toBeNull();
+    await claimQrPaid(db, "kaisen", order.token, later(2), "d".repeat(24) + ".webp");
+    expect((await getOrderByToken(db, storeId, order.token))!.qrReceipt).toBe("d".repeat(24) + ".webp");
+  });
+
   it("only one way to pay is open at a time", async () => {
     expect(await code(() => placeOrder(db, "kaisen", pre({ payMethod: "online" }), NOW))).toBe("pay_method_off");
     await setQr(false);

@@ -29,6 +29,13 @@
       "when": 1798260601710,
       "tag": "0003_strengthen",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798618775183,
+      "tag": "0004_receipt",
+      "breakpoints": true
     }
   ]
 }

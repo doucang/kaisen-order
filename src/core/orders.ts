@@ -341,22 +341,32 @@ export async function retryPayment(db: DB, storeSlug: string, token: string, now
  * The customer says they have paid by QR. Nothing is confirmed yet: the order
  * stops counting down, and staff are told to look for the money.
  */
-export async function claimQrPaid(db: DB, storeSlug: string, token: string, now = new Date()) {
+export async function claimQrPaid(db: DB, storeSlug: string, token: string, now = new Date(), receipt?: string): Promise<{ replaced: string | null }> {
   await expireHolds(db, now);
+  let replaced: string | null = null;
   const told = await db.transaction(async (tx) => {
     const [row] = await tx.select({ order: orders }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId))
       .where(and(eq(stores.slug, storeSlug), eq(orders.token, token))).for("update");
     const o = row?.order;
     if (!o || o.payMethod !== "qr" || o.status !== "pending_payment") throw new OrderError("bad_status");
     const [claim] = await tx.select().from(payments).where(and(eq(payments.orderId, o.id), eq(payments.method, "qr"), eq(payments.status, "pending")));
-    if (claim) return false;
-    await tx.insert(payments).values({ storeId: o.storeId, orderId: o.id, kind: "charge", method: "qr", amountCents: o.totalCents, status: "pending" });
+    if (claim) {
+      // Said again, or a screenshot added or swapped for a better one: staff already know about the order.
+      if (receipt) {
+        replaced = claim.receipt;
+        await tx.update(payments).set({ receipt }).where(eq(payments.id, claim.id));
+        await audit(tx, o.storeId, "qr_receipt", o.id, null);
+      }
+      return false;
+    }
+    await tx.insert(payments).values({ storeId: o.storeId, orderId: o.id, kind: "charge", method: "qr", amountCents: o.totalCents, status: "pending", receipt: receipt ?? null });
     await tx.update(orders).set({ holdExpiresAt: null, updatedAt: new Date() }).where(eq(orders.id, o.id));
     await audit(tx, o.storeId, "qr_claimed", o.id, null);
     await notifyOrder(tx, o, "qr_claimed");
     return true;
   });
   if (told) noticeAdded();
+  return { replaced };
 }
 
 /**

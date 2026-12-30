@@ -33,3 +33,34 @@ export function readUpload(name: string): Buffer | null {
     return null;
   }
 }
+
+// ---- payment screenshots ----
+// These show a customer's bank details. They live in their own folder, which no public address serves.
+
+const receiptPath = (name: string) => dataPath("receipts", name);
+
+/** Keep a payment screenshot. Re-encoded like any upload; tall phone screenshots stay readable. */
+export async function saveReceipt(bytes: Buffer): Promise<string> {
+  const out = await sharp(bytes, { limitInputPixels: 60_000_000 }).rotate()
+    .resize({ width: 1400, height: 3200, fit: "inside", withoutEnlargement: true }).webp({ quality: 78 }).toBuffer();
+  const name = crypto.randomBytes(12).toString("hex") + ".webp";
+  fs.mkdirSync(dataPath("receipts"), { recursive: true });
+  fs.writeFileSync(receiptPath(name), out);
+  return name;
+}
+
+export function readReceipt(name: string): Buffer | null {
+  if (!NAME.test(name)) return null;
+  try {
+    return fs.readFileSync(receiptPath(name));
+  } catch {
+    return null;
+  }
+}
+
+export function dropReceipt(name: string | null | undefined) {
+  if (!name || !NAME.test(name)) return;
+  try {
+    fs.unlinkSync(receiptPath(name));
+  } catch { /* already gone */ }
+}

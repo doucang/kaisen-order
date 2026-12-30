@@ -145,6 +145,8 @@ export const payments = pgTable("payments", {
   feeCents: integer("fee_cents").notNull().default(0),
   status: text("status").$type<"pending" | "succeeded" | "failed" | "expired">().notNull(),
   reason: text("reason").notNull().default(""),
+  /** File name of the payment screenshot a QR payer sent. Kept out of public reach: only staff can open it. */
+  receipt: text("receipt"),
   staffId: integer("staff_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   settledAt: timestamp("settled_at", { withTimezone: true }),
