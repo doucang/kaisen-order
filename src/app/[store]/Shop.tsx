@@ -330,9 +330,12 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
         </button>
         <button className="mode" aria-pressed={mode === "preorder"} onClick={() => setMode("preorder")}>
           <b>{t("preorder")}</b>
-          <span>{menu.preorder
-            ? t("preorderSub", { date: fmtDate(lang, menu.preorder.arriveDate), cutoff: fmtDateTime(lang, menu.preorder.cutoffAt, s.timezone) })
-            : t("noBatch")}</span>
+          {menu.preorder ? (
+            <>
+              <span className="l">{t("preorderArrive", { date: fmtDate(lang, menu.preorder.arriveDate) })}</span>
+              <span className="l">{t("preorderBy", { cutoff: fmtDateTime(lang, menu.preorder.cutoffAt, s.timezone) })}</span>
+            </>
+          ) : <span>{t("noBatch")}</span>}
         </button>
       </div>
       {mode === "sameday" && sdMsg && <p className="banner">{sdMsg}</p>}

@@ -7,7 +7,9 @@ const D = {
   today: { zh: "今天就要", en: "Today" },
   todaySub: { zh: "现有的货，今天自取或配送", en: "From what we have in today, for pickup or delivery" },
   preorder: { zh: "预订本批到货", en: "Pre-order this arrival" },
-  preorderSub: { zh: "到货日 {date}，{cutoff} 截单", en: "Arrives {date}, order by {cutoff}" },
+  // Two lines, so the day the fish arrives is never read together with the day ordering closes.
+  preorderArrive: { zh: "{date} 到货", en: "Arrives {date}" },
+  preorderBy: { zh: "{cutoff} 前下单", en: "Order by {cutoff}" },
   noBatch: { zh: "现在没有开放预订的批次。", en: "No arrival is open for pre-order right now." },
   sdPaused: { zh: "今天暂停接当天单，可以预订下一批。", en: "Same-day orders are paused today. You can still pre-order." },
   sdClosed: { zh: "当天单的接单时间是 {open} 到 {close}。", en: "Same-day orders are taken from {open} to {close}." },

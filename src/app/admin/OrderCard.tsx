@@ -137,7 +137,7 @@ export default function OrderCard({ o, back, currency, courier }: { o: OrderView
         {o.status === "confirmed" && !delivery && advance("ready", "备好了")}
         {canCall && pinned && call(o.status === "confirmed" ? "备好了，叫车" : failed ? "重新叫车" : c?.status === "returned" ? "再送一次，叫车" : "叫车")}
         {practice && delivery && ["confirmed", "ready"].includes(o.status) && <p className="note">这是试用时模拟付款的单，没有真收到钱，所以不能叫真车。不用了可以在下面取消。</p>}
-        {o.status === "confirmed" && delivery && !live && advance("ready", "备好了，晚点再叫车", { pri: false })}
+        {o.status === "confirmed" && delivery && !live && !practice && advance("ready", "备好了，晚点再叫车", { pri: false })}
         {o.status === "ready" && !delivery && done}
       </div>
       {delivery && ["ready", "out_for_delivery"].includes(o.status) && (
