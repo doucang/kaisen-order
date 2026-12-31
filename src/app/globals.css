@@ -114,10 +114,11 @@ td:first-child{min-width:7.5em}
 .check{display:flex;align-items:center;gap:6px;font-size:14px}
 .banner{padding:10px 12px;border-radius:10px;background:var(--red);color:var(--ontone);margin:10px 0;font-weight:700}
 @media(min-width:800px){.checkout{display:grid;grid-template-columns:1fr 380px;gap:24px;align-items:start}}
+@media(max-width:799px){.checkout>#checkout{margin-top:18px!important}}
 @media(max-width:560px){.grid{grid-template-columns:1fr;gap:10px}.card{flex-direction:row}.card img,.card .ph{width:108px;aspect-ratio:auto;flex:none;align-self:stretch;min-height:108px}.card .b{padding:10px}.modes{gap:8px}.mode{padding:10px}}
 .hero{min-height:clamp(180px,34vw,340px);background:var(--sea) center/cover;display:flex;align-items:flex-end;color:#fff}
 .hero>div{width:100%;padding:56px max(4vw,14px) 14px;background:linear-gradient(#0000,#12233de6)}
-.hero h1{color:var(--gold)}.hero h1 img{height:clamp(64px,16vw,120px);width:auto}
+.hero h1{color:var(--gold)}.hero h1 img{height:clamp(92px,26vw,140px);width:auto;filter:drop-shadow(0 2px 6px #0009)}
 .hero p{margin-top:4px;font-size:15px}
 .strip{display:flex;gap:8px;overflow-x:auto;padding:10px max(4vw,14px) 0;scroll-snap-type:x proximity}
 .strip img{flex:none;width:min(42vw,220px);aspect-ratio:4/3;object-fit:cover;border-radius:10px;scroll-snap-align:start}
