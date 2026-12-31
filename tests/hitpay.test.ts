@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { createPgliteDb, type DB } from "@/db/client";
+import type { DB } from "@/db/client";
+import { createTestDb } from "./db";
 import { seedIfEmpty } from "@/db/seed";
 import { batchItems, batches, orders, payments, staff } from "@/db/schema";
 import { placeOrder, refundOrder } from "@/core/orders";
@@ -23,7 +24,7 @@ const completed = (id: string, amount: string, over: Record<string, unknown> = {
 });
 
 beforeEach(async () => {
-  db = await createPgliteDb();
+  db = await createTestDb();
   await seedIfEmpty(db, NOW);
   vi.stubEnv("PAYMENT_PROVIDER", "hitpay");
   vi.stubEnv("HITPAY_API_KEY", "test-key");

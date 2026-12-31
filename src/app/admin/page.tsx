@@ -488,7 +488,7 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
         {canBackup(db) ? <>
           <p className="note">每天凌晨 4 点后自动备份一次，留最近 14 份。{backup ? `上一次：${fmtDate("zh", localParts(new Date(backup.at), s.timezone).date)} ${fmtTime(new Date(backup.at), s.timezone)}，${(backup.bytes / 1048576).toFixed(1)} MB。` : "还没有备份过。"}</p>
           <form action={actBackupNow} style={{ marginTop: 8 }}>{back}<button className="btn sm">现在备份一次</button></form>
-        </> : <p className="note">数据放在单独的数据库服务器上，由那台服务器自己备份。</p>}
+        </> : null}
       </>}
     </>
   );

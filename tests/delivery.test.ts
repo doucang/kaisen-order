@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { createPgliteDb, type DB } from "@/db/client";
+import type { DB } from "@/db/client";
+import { createTestDb } from "./db";
 import { seedIfEmpty } from "@/db/seed";
 import { batches, deliveries, orders, payments, products, staff, stores } from "@/db/schema";
 import { handlePaymentEvent, placeOrder, refundOrder, type PlaceOrderInput } from "@/core/orders";
@@ -21,7 +22,7 @@ const FAR = { address: "Far Away, Seremban", lat: 2.7297, lng: 101.9381 }; // ab
 let db: DB, storeId: number, staffId: number, batchId: number, fulfilDate: string, P: number[];
 
 beforeEach(async () => {
-  db = await createPgliteDb();
+  db = await createTestDb();
   await seedIfEmpty(db, NOW);
   [{ id: storeId }] = await db.select().from(stores);
   [{ id: staffId }] = await db.select().from(staff);
