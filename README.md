@@ -31,6 +31,7 @@ The sample PINs are for a private machine only. The owner changes PINs under
 
 ```bash
 npm test           # order, payment, stock and report rules against an in-memory database
+TEST_DATABASE_URL=postgres://... npm test   # the same against a real server, plus orders placed side by side
 npm run lint
 npm run build
 ```
@@ -116,9 +117,15 @@ slot about to start with unpacked orders, and (owners only) an arrival about to 
 sign-in attempts. Each is written in the same transaction as the event and pushed to every device that switched notifications on
 in the back office (Web Push). On an iPhone the back office must first be added to the home screen.
 
-**Backups.** With the embedded database, one full copy a day from 04:00 store time into `BACKUP_DIR`, the newest 14 kept, plus
-"back up now" in the settings. To put one back: stop the site, `node scripts/restore.mjs <file>`, start it again. With
-`DATABASE_URL` the database server keeps its own backups.
+**Backups.** One full copy a day from 04:00 store time into `BACKUP_DIR`, the newest 14 kept, plus "back up now" in the
+settings: a `.tar.gz` of the embedded database, or with `DATABASE_URL` a `.dump` made by `pg_dump`, which must be installed
+and at least as new as the server. To put one back: stop the site, `node scripts/restore.mjs <file>`, start it again.
+Payment receipts are not in the backup. Copy the folder to another machine as well: a copy on the same disk goes with the disk.
+
+**Moving to a Postgres server.** Take a backup of the embedded database, stop the old site, then with `DATABASE_URL` set to an
+empty database run `node scripts/move-to-postgres.mjs <backup .tar.gz>`. It applies the migrations, copies every table in one
+transaction and compares both sides before keeping it. Copy `DATA_DIR/uploads` and `DATA_DIR/receipts` by hand. Putting the old
+`DATA_DIR/session.key` content in `SESSION_SECRET` keeps staff signed in.
 
 **Sign-in.** A PIN per person. Wrong guesses are counted per address and, for devices that have signed in before, per device,
 so strangers guessing cannot lock out the staff's own phones. Changing a PIN or removing someone signs them out everywhere.

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { createPgliteDb, type DB } from "@/db/client";
+import type { DB } from "@/db/client";
+import { createTestDb } from "./db";
 import { seedIfEmpty } from "@/db/seed";
 import { batchItems, batches, notices, orders, payments, products, staff, stores } from "@/db/schema";
 import { cancelOrder, claimQrPaid, confirmQrPayment, expireHolds, placeOrder, refundOrder, retryPayment, type PlaceOrderInput } from "@/core/orders";
@@ -18,7 +19,7 @@ const setQr = async (on: boolean) => {
   await db.update(stores).set({ settings: { ...s.settings, delivery: { pricing: "zones" }, payQr: { on, image: "/img/hero.jpg", payee: "TEST SHOP" } } }).where(eq(stores.id, s.id));
 };
 beforeEach(async () => {
-  db = await createPgliteDb();
+  db = await createTestDb();
   await seedIfEmpty(db, NOW);
   const [s] = await db.select().from(stores);
   storeId = s.id;

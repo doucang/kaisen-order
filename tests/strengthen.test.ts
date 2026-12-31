@@ -4,7 +4,8 @@ import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
-import { createPgliteDb, type DB } from "@/db/client";
+import type { DB } from "@/db/client";
+import { SERVER, createTestDb } from "./db";
 import { seedIfEmpty } from "@/db/seed";
 import { batchItems, batches, notices, orders, payments, pushSubs, staff, stores } from "@/db/schema";
 import { handlePaymentEvent, placeOrder, rescheduleOrder, type PlaceOrderInput } from "@/core/orders";
@@ -28,7 +29,7 @@ let db: DB;
 let storeId: number, ownerId: number, staffId: number, batchId: number, fulfilDate: string, productId: number;
 
 beforeEach(async () => {
-  db = await createPgliteDb();
+  db = await createTestDb();
   await seedIfEmpty(db, NOW);
   [{ id: storeId }] = await db.select().from(stores);
   [{ id: ownerId }] = await db.select().from(staff).where(eq(staff.role, "owner"));
@@ -179,7 +180,8 @@ describe("sign-in protection", () => {
 });
 
 describe("backup", () => {
-  it("writes a copy that opens as a database with the orders in it, once a day, and keeps two weeks", async () => {
+  // A copy of a server is covered in server.test.ts.
+  it.skipIf(SERVER)("writes a copy that opens as a database with the orders in it, once a day, and keeps two weeks", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaisen-backup-"));
     try {
       const order = await paidOrder();

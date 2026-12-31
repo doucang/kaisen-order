@@ -21,7 +21,8 @@ export async function createPgliteDb(dataDir?: string): Promise<DB> {
   return db as unknown as DB;
 }
 
-async function createPostgresDb(url: string): Promise<DB> {
+/** A Postgres server. */
+export async function createPostgresDb(url: string): Promise<DB> {
   const { Pool } = await import("pg");
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const { migrate } = await import("drizzle-orm/node-postgres/migrator");
