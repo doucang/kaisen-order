@@ -1,3 +1,4 @@
+import { BrandName } from "../../../lib/Brand";
 import { notFound } from "next/navigation";
 import { getDb } from "@/db/client";
 import { getStore } from "@/core/catalog";
@@ -53,7 +54,7 @@ export default async function OrderPage({ params }: PageProps<"/[store]/o/[token
   return (
     <>
       {isTestMode() && !byQr && <div className="testbar">{t("testMode")}</div>}
-      <div className="top"><b>{pick(lang, store.nameZh, store.nameEn)}</b><a href={menuUrl}>{t("back")}</a></div>
+      <div className="top"><BrandName nameZh={store.nameZh} name={pick(lang, store.nameZh, store.nameEn)} /><a href={menuUrl}>{t("back")}</a></div>
       <main className="wrap" style={{ maxWidth: 620 }}>
         <RememberOrder slug={slug} url={`/${slug}/o/${token}`} code={o.code} />
         {waiting && <Refresher everyMs={5000} />}

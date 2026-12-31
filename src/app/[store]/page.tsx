@@ -1,3 +1,4 @@
+import { BrandName, hasMark } from "../lib/Brand";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { siteOrigin } from "../lib/session";
@@ -68,12 +69,16 @@ export default async function StorePage({ params, searchParams }: PageProps<"/[s
     <>
       {isTestMode() && !qrOn(store.settings) && <div className="testbar">{t("testMode")}</div>}
       <div className="top">
-        <b>{pick(lang, store.nameZh, store.nameEn)}</b>
+        <BrandName nameZh={store.nameZh} name={pick(lang, store.nameZh, store.nameEn)} tagline={lang === "zh" ? "有间日料" : "URAZUKI"} />
         <a href={lang === "zh" ? `/${slug}?lang=en` : `/${slug}`}>{lang === "zh" ? "English" : "中文"}</a>
       </div>
       {store.settings.heroImage && (
         <header className="hero" style={{ backgroundImage: `url(${store.settings.heroImage})` }}>
-          <div><h1>{pick(lang, store.nameZh, store.nameEn)}</h1><p>{t("heroSub")}</p></div>
+          <div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <h1>{hasMark(store.nameZh) ? <img src="/brand/puyue-lockup.svg" alt={pick(lang, store.nameZh, store.nameEn)} width={252} height={120} /> : pick(lang, store.nameZh, store.nameEn)}</h1>
+            <p>{t("heroSub")}</p>
+          </div>
         </header>
       )}
       {(store.settings.gallery?.length ?? 0) > 0 && (

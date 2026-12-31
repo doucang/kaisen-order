@@ -50,7 +50,7 @@ export async function seedIfEmpty(db: DB, now = new Date()) {
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(stores);
   if (n > 0) return;
   const [store] = await db.insert(stores).values({
-    slug: "kaisen", nameZh: "海鲜点单（示例店）", nameEn: "Kaisen Order (sample store)", settings: SAMPLE_SETTINGS,
+    slug: "kaisen", nameZh: "浦月", nameEn: "Urazuki", settings: SAMPLE_SETTINGS,
   }).returning();
   const sid = store.id;
   const rice = [{ id: "wasabi", nameZh: "芥末", nameEn: "Wasabi", required: false, multi: true,
