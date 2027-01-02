@@ -8,7 +8,7 @@ export const STATUS_TONE: Partial<Record<OrderStatus, string>> = {
   pending_confirm: "red", refund_due: "red", confirmed: "warn", ready: "ok", out_for_delivery: "ok",
 };
 export const CHANNEL_ZH: Record<string, string> = { preorder: "预订", sameday: "当天单", dinein: "堂食", counter: "柜台" };
-export const CATEGORY_ZH: Record<string, string> = { bowl: "盖饭", box: "刺身盒", limited: "本批限量", main: "其他", addon: "加购" };
+export const CATEGORY_ZH: Record<string, string> = { fish: "鱼生（按重量）", shell: "虾贝（按只）", bowl: "盖饭", box: "刺身盒", limited: "本批限量", main: "其他", addon: "加购" };
 export const COURIER_ZH: Record<string, string> = {
   assigning: "正在找司机", on_going: "司机正来店里取货", picked_up: "司机已取货，送往客人", completed: "司机已送达",
   canceled: "这一趟已取消", rejected: "司机接单后退单了", expired: "两小时没有司机接单，已过期", returned: "没送成，东西已回店",
@@ -27,6 +27,7 @@ export const ERR_ZH: Record<string, string> = {
   refund_failed: "收款公司没有接受这笔退款，没有退成，请稍后再试。",
   bad_settings: "设置里有格式不对的地方，没有保存。时间写成 10:00，时段写成 11:00-13:00。",
   bad_product: "商品信息不对，没有保存。",
+  bad_sizes: "规格没有保存：每行写一个规格，格式是“名称, 价格”，例如“300g, 120”，至少两行，名称不能重复。",
   bad_pin: "新密码要 6 到 8 位数字，没有保存。",
   pin_taken: "这个密码已经有人在用，请换一个。",
   no_pin: "这张单没有地图定位，叫不了车。请联系客人要定位，或用“不经 Lalamove 处理”。",

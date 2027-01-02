@@ -1,4 +1,5 @@
 "use client";
+import { hasFromPrice, SIZE_GROUP } from "@/core/sizes";
 import { rememberOrder } from "./MyOrders";
 import { unstable_isUnrecognizedActionError as isOldPage } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
@@ -22,7 +23,7 @@ interface Saved {
 
 /** The most of one line the server accepts. */
 const LINE_MAX = 50;
-const CATEGORY_ORDER = ["bowl", "box", "limited", "main", "addon"];
+const CATEGORY_ORDER = ["fish", "shell", "bowl", "box", "limited", "main", "addon"];
 
 /** Why there is no delivery fee, in words the customer can act on. Anything else is "try again". */
 const FEE_PROBLEM: Record<string, Key> = { too_far: "tooFar", out_of_area: "outOfArea", slow_down: "quoteSlow" };
@@ -364,7 +365,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
                         <h3>{name}</h3>
                         <p className="note">{pick(lang, p.descZh, p.descEn)}</p>
                         <div className="row">
-                          <span className="price">{money(p.priceCents)}</span>
+                          <span className="price">{hasFromPrice(p.options) ? t("priceFrom", { amt: money(p.priceCents) }) : money(p.priceCents)}</span>
                           {out ? <span className="tag red">{t("soldOut")}</span>
                             : p.left != null && p.left <= 10 && <span className="tag">{t("left", { n: p.left })}</span>}
                           {!out && (mustChoose
@@ -521,7 +522,7 @@ function ShopInner({ menu, lang, again, maps, storeKey, saved, live }: { menu: M
                       <button key={c.id} className="opt" aria-pressed={on} onClick={() => setSheet({
                         ...sheet, picked: { ...sheet.picked, [g.id]: on ? cur.filter((x) => x !== c.id) : g.multi ? [...cur, c.id] : [c.id] },
                       })}>
-                        {pick(lang, c.nameZh, c.nameEn)}{c.priceCents > 0 && <small>+{money(c.priceCents)}</small>}
+                        {pick(lang, c.nameZh, c.nameEn)}{g.id === SIZE_GROUP ? <small>{money(sheet.p.priceCents + c.priceCents)}</small> : c.priceCents > 0 && <small>+{money(c.priceCents)}</small>}
                       </button>
                     );
                   })}
