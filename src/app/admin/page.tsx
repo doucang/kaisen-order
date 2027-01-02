@@ -21,6 +21,7 @@ import { actPayQr, actBackupNow, actBatchClose, actBatchEdit, actBatchNew, actBa
 import { actPushRemove } from "./push";
 import PushSetup from "./PushSetup";
 import ImageField from "./ImageField";
+import { hasFromPrice, sizesText } from "@/core/sizes";
 import { CATEGORY_ZH, ERR_ZH, VEHICLE_ZH } from "./labels";
 import OrderCard, { type CourierUi } from "./OrderCard";
 
@@ -365,13 +366,15 @@ async function Settings({ db, store, owner, me, pushKey, now }: { db: DB; store:
 
         <h2 style={{ marginTop: 28 }}>商品</h2>
         {[...list, null].map((p) => (
-          <details className="panel" key={p?.id ?? "new"}><summary><b>{p ? `${p.nameZh} · ${formatMoney(p.priceCents, s.currency)}${p.active ? "" : "（已下架）"}` : "加一个商品"}</b></summary>
+          <details className="panel" key={p?.id ?? "new"}><summary><b>{p ? `${p.nameZh} · ${formatMoney(p.priceCents, s.currency)}${hasFromPrice(p.options) ? " 起" : ""}${p.active ? "" : "（已下架）"}` : "加一个商品"}</b></summary>
             <form action={actProduct} className="rowform" style={{ marginTop: 8 }}>{back}<input type="hidden" name="productId" value={p?.id ?? ""} />
               <label>中文名<input name="nameZh" defaultValue={p?.nameZh} required /></label>
               <label>英文名<input name="nameEn" defaultValue={p?.nameEn} /></label>
               <label>中文说明<input name="descZh" defaultValue={p?.descZh} /></label>
               <label>英文说明<input name="descEn" defaultValue={p?.descEn} /></label>
-              <label>价格（{s.currency}）<input name="price" type="number" step="0.01" min="0" defaultValue={rm(p?.priceCents ?? null)} required /></label>
+              <label>价格（{s.currency}）<input name="price" type="number" step="0.01" min="0" defaultValue={rm(p?.priceCents ?? null)} /></label>
+              <label className="wide">规格（同一种货有几个重量或大小时才填，每行一个：名称, 价格。填了就以这里为准，上面的价格不用管）
+                <textarea name="sizes" rows={4} placeholder={"100g, 40\n300g, 120\n500g, 200\n1kg, 400"} defaultValue={p ? sizesText(p.priceCents, p.options) : ""} /></label>
               <label>类别<select name="category" defaultValue={p?.category ?? "main"}>
                 {Object.entries(CATEGORY_ZH).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
               <label>排序<input name="sort" type="number" defaultValue={p?.sort ?? 50} /></label>

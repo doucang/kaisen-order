@@ -1,5 +1,6 @@
 "use server";
 import { headers } from "next/headers";
+import { parseSizes, withSizes } from "@/core/sizes";
 import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db/client";
@@ -231,7 +232,7 @@ export async function actDelivery(formData: FormData) {
 
 // ---- menu and limits ----
 
-const CATEGORIES = ["bowl", "box", "limited", "main", "addon"];
+const CATEGORIES = ["fish", "shell", "bowl", "box", "limited", "main", "addon"];
 
 export async function actProduct(formData: FormData) {
   await run(formData, ["owner"], "/admin?tab=settings", async (db, s) => {
@@ -244,8 +245,12 @@ export async function actProduct(formData: FormData) {
       sameDayStock: stock === "" ? null : Number(stock),
     };
     if (v.image && !isOwnImage(v.image)) throw new OrderError("bad_image");
-    if (!v.nameZh || !Number.isInteger(v.priceCents) || v.priceCents < 0 || (v.sameDayStock != null && (!Number.isInteger(v.sameDayStock) || v.sameDayStock < 0))) throw new OrderError("bad_product");
+    if (!v.nameZh || (Number.isInteger(v.priceCents) && v.priceCents < 0) || (v.sameDayStock != null && (!Number.isInteger(v.sameDayStock) || v.sameDayStock < 0))) throw new OrderError("bad_product");
     const id = num(formData, "productId");
+    const [was] = id ? await db.select({ options: products.options }).from(products).where(and(eq(products.id, id), eq(products.storeId, s.storeId))) : [];
+    const sizes = parseSizes(str(formData, "sizes"));
+    if (!sizes.length && !Number.isInteger(v.priceCents)) throw new OrderError("bad_product");
+    Object.assign(v, withSizes(sizes, was?.options ?? [], v.priceCents));
     if (id) await db.update(products).set(v).where(and(eq(products.id, id), eq(products.storeId, s.storeId)));
     else await db.insert(products).values({ ...v, storeId: s.storeId });
     await db.insert(auditLog).values({ storeId: s.storeId, staffId: s.staffId, action: id ? "product_changed" : "product_added", detail: { id, ...v } });
